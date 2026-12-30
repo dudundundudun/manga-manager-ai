@@ -243,6 +243,8 @@ JsonArray mcpToolsSchema() {
             QStringLiteral("propose_relations"),
             QStringLiteral("Save a proposed AniDB-style relation graph (sequels, extras, alt versions, missing chapters, "
                            "and missing author/title fixes) into Manga Manager AI for visual user review. "
+                           "When verifying chronological order, prioritize Japanese retail stores selling the manga "
+                           "(DLsite, BookWalker JP, Rakuten Kobo JP, FANZA/DoujinLabo, Melonbooks — their release dates and series order). "
                            "Does not touch any files on disk until the user clicks Apply in the app."),
             std::move(schema))));
     }
@@ -295,8 +297,10 @@ JsonArray mcpToolsSchema() {
 
         tools.push_back(JsonValue(makeToolDef(
             QStringLiteral("propose_builder_order"),
-            QStringLiteral("Submit a verified reading order (single series or separated groups if mixed stories were queued) "
-                           "directly into the user's 'Сборка' tab with conflict explanations and warnings."),
+            QStringLiteral("Submit a verified chronological reading order (single series or separated groups if mixed stories were queued) "
+                           "directly into the user's 'Сборка' tab with conflict explanations and warnings. "
+                           "Prioritize Japanese retail stores selling the manga (DLsite, BookWalker JP, Rakuten Kobo JP, FANZA/DoujinLabo, "
+                           "Melonbooks — appearance/release date on the store and series listing order) over scanlation upload sites."),
             std::move(schema))));
     }
 

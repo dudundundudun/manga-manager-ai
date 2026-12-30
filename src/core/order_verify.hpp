@@ -22,13 +22,14 @@ struct SourceMetaInfo {
     QString label;
     int weight = 50;
     bool official = false;
+    bool jpStore = false;  ///< True for Japanese retail stores (highest chronology priority)
 };
 
-/// Metadata (display label, consensus weight, official flag) for a known order source ID.
+/// Metadata (display label, consensus weight, official & JP store flags) for a known order source ID.
 SourceMetaInfo sourceMetaForId(const QString& sourceId);
 
 struct SourceFinding {
-    QString sourceId;     ///< dlsite_series | dlsite | events_titles | anilist | mangaupdates | bookwalker | ehentai | exhentai | chaika
+    QString sourceId;     ///< dlsite_series | bookwalker_series | kobo_series | dlsite | bookwalker | kobo | melonbooks | doujinlabo | events_titles | anilist | mangaupdates | exhentai | ehentai | chaika
     QString sourceLabel;
     QString date;         ///< YYYY-MM-DD or YYYY-MM or YYYY
     int position = 0;     ///< 1-based position inside an official series list (0 = none)
@@ -62,9 +63,13 @@ struct ItemEvidence {
     std::optional<double> partRank;
     QMap<QString, SourceFinding> findings;
 
-    /// Return `{date, sourceLabel}` from the highest-priority official source, or empty pair.
+    /// Return `{date, sourceLabel}` from the highest-priority Japanese retail store, or empty pair.
+    QPair<QString, QString> bestJpStoreDate() const;
+    /// Return true if at least one Japanese retail store provided a date or official series position.
+    bool hasJpStoreEvidence() const;
+    /// Return `{date, sourceLabel}` from the highest-priority official source (JP stores first), or empty pair.
     QPair<QString, QString> bestOfficialDate() const;
-    /// Return `{date, sourceLabel}` preferring official sources, falling back to upload-date sites.
+    /// Return `{date, sourceLabel}` preferring JP stores -> official sources -> upload-date sites.
     QPair<QString, QString> bestAnyDate() const;
 };
 
@@ -73,6 +78,7 @@ struct SourceOrder {
     QString label;
     int weight = 50;
     bool official = false;
+    bool jpStore = false;
     QStringList orderedUids;           ///< Subset of queue items ordered by this source
     QMap<QString, QString> notes;      ///< uid -> short date/position/reason
 };
@@ -155,15 +161,40 @@ struct OrderVerifyOptions {
     OnlineCancelCheck check;
     HttpTransport transport;
     CandidateVerifier verifier;       ///< Optional candidate filter (tightened by F08)
+    bool queryJpStores = true;        ///< Primary Japanese retail stores (DLsite, BookWalker JP, Kobo JP, DoujinLabo/FANZA, Melonbooks)
     bool queryMangaUpdates = false;   ///< Optional extra commercial catalog fallback
-    bool queryBookWalker = false;     ///< Optional extra JP storefront fallback
+    bool queryBookWalker = true;      ///< Included in Japanese retail store cascade by default
 };
 
-/// Live multi-site order verification orchestrator: queries E-Hentai, optional ExHentai, Chaika,
-/// DLsite (+ official SRI series order), and AniList fallback, saves discovered WorkMeta &
+/// Live multi-site order verification orchestrator: prioritizes Japanese retail stores
+/// (DLsite + Books/SRI series, BookWalker JP + series, Rakuten Kobo JP + series, DoujinLabo/FANZA, Melonbooks)
+/// with E-Hentai/ExHentai/Chaika metadata lookup and AniList fallback, saves discovered WorkMeta &
 /// `builder_order_audit` into SQLite, and returns an OrderReport without mutating any queue.
 OrderReport verifyQueueOrder(const std::vector<Item>& items,
                              Store* store = nullptr,
                              const OrderVerifyOptions& options = {});
+
+/// Persisted per-work chronological ranking & check timestamps stored under `"chronology_state"`.
+struct ChronologyState {
+    QMap<QString, int> ranks;        ///< uid -> 1-based verified chronological order within author/series
+    QMap<QString, QString> sources;  ///< uid -> confirming store/source label (e.g. "DLsite", "BookWalker JP")
+    QMap<QString, QString> checked;  ///< uid -> YYYY-MM-DD when last checked online
+
+    JsonObject toJson() const;
+    static ChronologyState fromJson(const JsonValue& v);
+    bool operator==(const ChronologyState& other) const = default;
+};
+
+/// Load persisted chronology state from Store (`"chronology_state"` key).
+ChronologyState loadChronologyState(const Store& store);
+
+/// Save persisted chronology state into Store (`"chronology_state"` key).
+void saveChronologyState(Store& store, const ChronologyState& state);
+
+/// Merge an OrderReport's verified chronological order (or an explicit UID sequence) into Store's ChronologyState.
+ChronologyState recordOrderReportChronology(Store& store,
+                                            const OrderReport& report,
+                                            const QStringList& explicitOrderedUids = {},
+                                            const QString& checkedDateIso = {});
 
 }  // namespace mma::core

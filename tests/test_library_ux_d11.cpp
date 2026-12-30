@@ -1,12 +1,16 @@
 #include "ui/dialogs.hpp"
 #include "ui/library_view.hpp"
 #include "ui/main_window.hpp"
+#include "ui/style.hpp"
 
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QApplication>
+#include <QFont>
+#include <QFontMetrics>
 #include <QMenu>
 #include <QSignalSpy>
+#include <QStyleOptionViewItem>
 #include <QTemporaryDir>
 #include <QtTest/QtTest>
 
@@ -165,6 +169,79 @@ private slots:
         QCOMPARE(favSpy.count(), 1);
 
         w.close();
+    }
+
+    void expanded_cards_fit_long_titles_chapter_badges_and_full_tooltips() {
+        // 1. Chapter badge & title formatting (range, volume, marker, non-false-positive year check)
+        core::Item rangeItem;
+        rangeItem.uid = QStringLiteral("u1");
+        rangeItem.path = QStringLiteral("C:/manga/[Kuroto] Gal Mama to Pakopako SEX 1-24.cbz");
+        rangeItem.isArchive = true;
+        rangeItem.title = QStringLiteral(
+            "Gal Mama to Pakopako SEX ~ Hitozuma no Chouzetsu Teku ni Ore no Chinko wa Genkai Zecchou!!");
+        rangeItem.author = QStringLiteral("Kuroto");
+        rangeItem.number = QStringLiteral("1-24");
+
+        QCOMPARE(ui::formatCardChapterBadge(rangeItem), QStringLiteral("Гл. 1-24"));
+        const QString fullTitle = ui::formatCardDisplayTitle(rangeItem);
+        QVERIFY(fullTitle.contains(QStringLiteral("Genkai Zecchou!!")));
+        QVERIFY(fullTitle.endsWith(QStringLiteral("· Гл. 1-24")));
+
+        // Does not confuse "24" inside "2024" with chapter 24
+        core::Item yearItem;
+        yearItem.title = QStringLiteral("Summer Anthology 2024");
+        yearItem.number = QStringLiteral("24");
+        QCOMPARE(ui::formatCardDisplayTitle(yearItem), QStringLiteral("Summer Anthology 2024 · Гл. 24"));
+
+        // Does not duplicate when range is already standalone in title
+        core::Item alreadyNamed;
+        alreadyNamed.title = QStringLiteral("Gal Mama to Pakopako SEX Ch. 1-24");
+        alreadyNamed.number = QStringLiteral("1-24");
+        QCOMPARE(ui::formatCardDisplayTitle(alreadyNamed), QStringLiteral("Gal Mama to Pakopako SEX Ch. 1-24"));
+
+        // Volume + chapter range combination
+        core::Item volItem;
+        volItem.title = QStringLiteral("После дождя");
+        volItem.volume = QStringLiteral("2");
+        volItem.number = QStringLiteral("10-18");
+        QCOMPARE(ui::formatCardChapterBadge(volItem), QStringLiteral("Т.2 · Гл. 10-18"));
+        QCOMPARE(ui::formatCardDisplayTitle(volItem), QStringLiteral("После дождя · Т.2 · Гл. 10-18"));
+
+        // 2. Expanded 6-line title box fits long titles completely without ellipsis
+        //    (scale test width only if Qt offscreen QPA has no system fonts and uses wide fallback glyphs)
+        QFont cardFont(QStringLiteral("Segoe UI"));
+        cardFont.setPixelSize(12);
+        cardFont.setWeight(QFont::DemiBold);
+        const int testWidth = std::max(198, QFontMetrics(cardFont).averageCharWidth() * 26);
+        const QStringList lines = ui::wrapElidedLines(cardFont, testWidth, 6, fullTitle);
+        QVERIFY(lines.size() >= 3 && lines.size() <= 6);
+        const QString joined = lines.join(QLatin1Char(' '));
+        QVERIFY2(!joined.contains(QChar(0x2026)), qPrintable(joined));
+        QVERIFY2(joined.contains(QStringLiteral("Гл. 1-24")), qPrintable(joined));
+
+        // Ultra-long text cleanly elides only on the 6th line
+        const QString ultraLong = fullTitle + QLatin1Char(' ') + fullTitle + QLatin1Char(' ') + fullTitle;
+        const QStringList elidedLines = ui::wrapElidedLines(cardFont, 198, 6, ultraLong);
+        QCOMPARE(elidedLines.size(), 6);
+        QVERIFY(elidedLines.last().endsWith(QChar(0x2026)));
+
+        // 3. LibraryView card sizeHint is expanded and every card has an escaped full tooltip
+        ui::LibraryView lv;
+        lv.resize(1220, 760);
+        lv.setData({rangeItem}, {}, {});
+        QCOMPARE(lv.gridWidget()->count(), 1);
+
+        QListWidgetItem* card = lv.gridWidget()->item(0);
+        QVERIFY(card != nullptr);
+        const QSize hint = lv.gridWidget()->itemDelegate()->sizeHint(QStyleOptionViewItem{},
+                                                                     lv.gridWidget()->model()->index(0, 0));
+        QVERIFY(hint.width() >= 220);
+        QVERIFY(hint.height() >= 360);
+
+        const QString tip = card->toolTip();
+        QVERIFY(tip.contains(QStringLiteral("Genkai Zecchou!!")));
+        QVERIFY(tip.contains(QStringLiteral("Гл. 1-24")));
+        QVERIFY(tip.contains(QStringLiteral("[Kuroto] Gal Mama to Pakopako SEX 1-24.cbz")));
     }
 };
 

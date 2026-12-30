@@ -447,6 +447,14 @@ MainWindow::MainWindow(const QString& homeDir, bool preview, QWidget* parent)
     connect(libraryView_, &LibraryView::requestOpenOrderCenter, this, [this]() {
         openOrderCenterDialog();
     });
+    connect(libraryView_, &LibraryView::requestVerifyLibraryChronology, this,
+            [this](const std::vector<core::Item>& targets, const QString& label) {
+                verifyLibraryChronology(targets, label, /*switchToChronoSort=*/true);
+            });
+    connect(libraryView_, &LibraryView::requestOpenChronologyCompare, this,
+            [this](const std::vector<core::Item>& targets, const QString& label) {
+                openChronologyCompareDialog(targets, label);
+            });
     connect(libraryView_, &LibraryView::requestRevealItem, this, [this](const core::Item& it) {
         revealPathInExplorer(it.path);
     });
@@ -568,6 +576,43 @@ MainWindow::MainWindow(const QString& homeDir, bool preview, QWidget* parent)
     bgHideTimer_->setSingleShot(true);
     connect(bgHideTimer_, &QTimer::timeout, this, [this]() {
         if (bgBar_) bgBar_->hide();
+    });
+
+    // --- Non-blocking Background Chronology Bar (separate from bgBar_ so builds/edits stay unblocked) ---
+    chronoBar_ = new QFrame(root);
+    chronoBar_->setObjectName(QStringLiteral("bar"));
+    auto* chronoLayout = new QHBoxLayout(chronoBar_);
+    chronoLayout->setContentsMargins(20, 6, 20, 6);
+    chronoLayout->setSpacing(10);
+    chronoStatusLabel_ = makeLabel({}, QStringLiteral("tiny"), false, chronoBar_);
+    chronoStatusLabel_->setMinimumWidth(80);
+    chronoStatusLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    chronoProgress_ = new QProgressBar(chronoBar_);
+    chronoProgress_->setTextVisible(false);
+    chronoProgress_->setFixedWidth(160);
+    chronoStopBtn_ = makeButton(
+        QStringLiteral("Остановить"),
+        [this]() { cancelChronologyCheck(); },
+        QStringLiteral("close"),
+        QStringLiteral("mini"),
+        {},
+        chronoBar_);
+    chronoLayout->addWidget(chronoStatusLabel_, 1);
+    chronoLayout->addWidget(chronoProgress_);
+    chronoLayout->addWidget(chronoStopBtn_);
+    chronoBar_->hide();
+    rootLayout->addWidget(chronoBar_);
+
+    chronoHideTimer_ = new QTimer(this);
+    chronoHideTimer_->setSingleShot(true);
+    connect(chronoHideTimer_, &QTimer::timeout, this, [this]() {
+        if (chronoBar_ && chronoWorker_ == nullptr) chronoBar_->hide();
+    });
+
+    autoChronoTimer_ = new QTimer(this);
+    autoChronoTimer_->setSingleShot(true);
+    connect(autoChronoTimer_, &QTimer::timeout, this, [this]() {
+        startBackgroundChronologySweep(/*allowInHeadlessTest=*/false);
     });
 
     // --- Non-blocking Slim Rescan Progress Bar ---
@@ -932,8 +977,12 @@ void MainWindow::stopAndDetachWorkers(bool waitForExit) {
         }
     };
 
+    if (autoChronoTimer_) autoChronoTimer_->stop();
+    if (chronoHideTimer_) chronoHideTimer_->stop();
+
     retire(scanWorker_);
     retire(bgWorker_);
+    retire(chronoWorker_);
 
     if (waitForExit) {
         for (BackgroundTask* t : retiringWorkers_) {
@@ -949,6 +998,7 @@ void MainWindow::stopAndDetachWorkers(bool waitForExit) {
     if (scanBar_) scanBar_->hide();
     if (bgBar_) bgBar_->hide();
     if (bgHideTimer_) bgHideTimer_->stop();
+    if (chronoBar_) chronoBar_->hide();
     updateConflictingCommands();
 }
 
@@ -971,6 +1021,7 @@ void MainWindow::refreshFromStore() {
     }
     decisions_ = store_->decisions();
     workMeta_ = store_->allWorkMeta();
+    chronologyState_ = core::loadChronologyState(*store_);
     readingStates_ = core::loadAllReadingStates(*store_);
     items_ = core::applyEffectiveItems(store_->items(), decisions_);
 
@@ -999,6 +1050,7 @@ void MainWindow::refreshFromStore() {
         }
         restoringState_ = true;
         libraryView_->setData(items_, readyUids, workMeta_, altNames, readingStates_, decisions_);
+        libraryView_->setChronologyState(chronologyState_);
         libraryView_->setSmartShelfContext(series_, exactCopyUids);
         libraryView_->setOrderCenterCount(orderCenterSummary_.totalCount());
         restoringState_ = false;
@@ -1102,6 +1154,7 @@ void MainWindow::openProfile(bool demo) {
     series_.clear();
     decisions_.clear();
     workMeta_.clear();
+    chronologyState_ = core::ChronologyState{};
     readingStates_.clear();
     orderCenterSummary_ = OrderCenterSummary{};
     if (graphView_ != nullptr) {
@@ -1130,6 +1183,7 @@ void MainWindow::openProfile(bool demo) {
 
     switchTab(activeTab_);
     updateConflictingCommands();
+    scheduleAutoChronologyCheck();
 }
 
 void MainWindow::switchDemo() {
@@ -1147,6 +1201,12 @@ void MainWindow::applyConfig(const AppConfig& newConfig, bool rescanIfSourcesCha
     store_->set(QStringLiteral("config"), core::JsonValue(config_.toJson()));
     emit phoneAccessPolicyChanged();
     if (downloadsChanged) startDownloadMonitor();
+    if (effectiveOfflineOnly() || !config_.autoCheckChronology) {
+        if (autoChronoTimer_) autoChronoTimer_->stop();
+        cancelChronologyCheck();
+    } else {
+        scheduleAutoChronologyCheck();
+    }
     switchTab(activeTab_);
     if (rescanIfSourcesChanged && sourcesChanged && !config_.sources.isEmpty()) {
         startScan();
@@ -1243,6 +1303,7 @@ void MainWindow::onScanFinished(BackgroundTask* task) {
         } else {
             refreshFromStore();
             switchTab(activeTab_);
+            scheduleAutoChronologyCheck();
         }
     }
 
@@ -1332,13 +1393,13 @@ void MainWindow::onBackgroundFinished(BackgroundTask* task,
 bool MainWindow::waitForTasks(int timeoutMs) {
     QElapsedTimer timer;
     timer.start();
-    while ((isScanRunning() || isBackgroundTaskRunning() || !retiringWorkers_.empty()) &&
+    while ((isScanRunning() || isBackgroundTaskRunning() || isChronologyCheckRunning() || !retiringWorkers_.empty()) &&
            timer.elapsed() < timeoutMs) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         QThread::msleep(5);
     }
     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-    return !isScanRunning() && !isBackgroundTaskRunning() && retiringWorkers_.empty();
+    return !isScanRunning() && !isBackgroundTaskRunning() && !isChronologyCheckRunning() && retiringWorkers_.empty();
 }
 
 void MainWindow::showUndoToast(const QString& message, std::function<void()> undoCallback, int autoHideMs) {
@@ -2408,6 +2469,457 @@ bool MainWindow::openOrderVerifyDialog(bool autoStart) {
         return false;
     }
     return applyOrderVerifyOutcome(dlg->outcome());
+}
+
+bool MainWindow::effectiveOfflineOnly() const {
+    if (config_.offlineOnly) {
+        return true;
+    }
+    if (store_ != nullptr && !store_->isClosed()) {
+        const auto savedVal = store_->get(QStringLiteral("ai_assistant"));
+        if (savedVal.has_value() && savedVal->isObject()) {
+            return !core::isExternalNetworkAllowed(savedVal->asObject());
+        }
+    }
+    return false;
+}
+
+void MainWindow::scheduleAutoChronologyCheck() {
+    if (closing_ || !hasOpenProfile() || demo_ || preview_ || !config_.autoCheckChronology ||
+        effectiveOfflineOnly() || items_.empty() || autoChronoTimer_ == nullptr) {
+        return;
+    }
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")) {
+        return;
+    }
+    if (!isChronologyCheckRunning() && !isScanRunning()) {
+        autoChronoTimer_->start(3500);
+    }
+}
+
+void MainWindow::refreshChronologyOnly() {
+    if (closing_ || !hasOpenProfile()) {
+        return;
+    }
+    workMeta_ = store_->allWorkMeta();
+    chronologyState_ = core::loadChronologyState(*store_);
+    if (libraryView_ != nullptr) {
+        restoringState_ = true;
+        libraryView_->updateChronologyMetadata(workMeta_, chronologyState_);
+        restoringState_ = false;
+    }
+}
+
+void MainWindow::retireChronologyWorker() {
+    if (chronoWorker_ == nullptr) {
+        return;
+    }
+    BackgroundTask* t = chronoWorker_;
+    chronoWorker_ = nullptr;
+    t->requestInterruption();
+    retiringWorkers_.push_back(t);
+    connect(t, &QThread::finished, this, [this, t]() {
+        auto it = std::find(retiringWorkers_.begin(), retiringWorkers_.end(), t);
+        if (it != retiringWorkers_.end()) {
+            retiringWorkers_.erase(it);
+        }
+        t->deleteLater();
+    });
+}
+
+void MainWindow::cancelChronologyCheck() {
+    if (autoChronoTimer_) autoChronoTimer_->stop();
+    if (chronoWorker_ != nullptr) {
+        if (chronoStopBtn_) chronoStopBtn_->setEnabled(false);
+        if (chronoStatusLabel_) chronoStatusLabel_->setText(QStringLiteral("Остановка проверки хронологии…"));
+        chronoWorker_->requestInterruption();
+    }
+}
+
+bool MainWindow::verifyLibraryChronology(const std::vector<core::Item>& targets,
+                                         const QString& label,
+                                         bool switchToChronoSort) {
+    if (closing_ || !hasOpenProfile()) {
+        return false;
+    }
+    if (effectiveOfflineOnly()) {
+        showUndoToast(QStringLiteral("Включён режим «Только офлайн» — проверка хронологии по сайтам отключена"), {}, 4500);
+        return false;
+    }
+
+    std::vector<core::Item> liveTargets;
+    liveTargets.reserve(targets.size());
+    for (const core::Item& it : targets) {
+        if (!it.offline) liveTargets.push_back(it);
+    }
+    if (liveTargets.empty()) {
+        return false;
+    }
+
+    // Prioritize this user-requested author/view immediately by cancelling any idle sweep
+    if (autoChronoTimer_) autoChronoTimer_->stop();
+    retireChronologyWorker();
+
+    const QString cleanLabel = label.trimmed();
+    const QString titleText =
+        cleanLabel.isEmpty()
+            ? QStringLiteral("Проверка хронологии (%1 работ)…").arg(liveTargets.size())
+            : QStringLiteral("Проверка хронологии (%1 · %2 работ)…").arg(cleanLabel).arg(liveTargets.size());
+
+    const core::ChronologyState prevChrono = chronologyState_;
+    const QString prevSort =
+        (libraryView_ && libraryView_->sortCombo())
+            ? libraryView_->sortCombo()->currentData().toString()
+            : QStringLiteral("author");
+
+    const QString dbPath = store_->path();
+    const auto cookiesCopy = config_.exhentaiCookies;
+    const auto transport = chronoTransportHook_;
+    const int delayMs = (chronoDelayMs_ >= 0) ? chronoDelayMs_ : 250;
+    const quint64 gen = profileGeneration_;
+
+    if (chronoHideTimer_) chronoHideTimer_->stop();
+    if (chronoStatusLabel_) chronoStatusLabel_->setText(titleText);
+    if (chronoProgress_) {
+        chronoProgress_->setRange(0, static_cast<int>(liveTargets.size()) + 1);
+        chronoProgress_->setValue(0);
+    }
+    if (chronoStopBtn_) chronoStopBtn_->setEnabled(true);
+    if (chronoBar_) chronoBar_->show();
+
+    auto work = [liveTargets, cookiesCopy, transport, delayMs](
+                    core::Store& workerStore,
+                    const ProgressFn& progress,
+                    const CheckCancelFn& check) -> std::any {
+        core::OrderVerifyOptions opts;
+        opts.exhentaiCookies = cookiesCopy;
+        opts.delayMs = delayMs;
+        opts.transport = transport;
+        opts.queryJpStores = true;
+        opts.queryBookWalker = true;
+        opts.check = check;
+        opts.progress = progress;
+
+        const core::OrderReport rep = core::verifyQueueOrder(liveTargets, &workerStore, opts);
+        core::recordOrderReportChronology(workerStore, rep);
+        return rep;
+    };
+
+    auto* task = new BackgroundTask(dbPath, titleText, mma::diag::newId(), gen, std::move(work), this);
+    chronoWorker_ = task;
+
+    connect(task, &BackgroundTask::statusChanged, this, [this, task, cleanLabel](int cur, int total, const QString& msg) {
+        if (closing_ || chronoWorker_ != task || task->profileGeneration() != profileGeneration_) {
+            return;
+        }
+        if (chronoProgress_) {
+            chronoProgress_->setRange(0, std::max(1, total));
+            chronoProgress_->setValue(cur);
+        }
+        if (chronoStatusLabel_ && !msg.isEmpty()) {
+            chronoStatusLabel_->setText(
+                cleanLabel.isEmpty() ? msg : QStringLiteral("[%1] %2").arg(cleanLabel, msg));
+        }
+    });
+
+    connect(task, &QThread::finished, this, [this, task, cleanLabel, switchToChronoSort, prevChrono, prevSort]() {
+        const bool isCurrent = (!closing_ && chronoWorker_ == task &&
+                                task->profileGeneration() == profileGeneration_ && hasOpenProfile());
+        if (chronoWorker_ == task) {
+            chronoWorker_ = nullptr;
+        }
+        if (isCurrent) {
+            refreshChronologyOnly();
+            if (task->wasCancelled()) {
+                if (chronoStatusLabel_) chronoStatusLabel_->setText(QStringLiteral("Проверка хронологии остановлена"));
+                if (chronoHideTimer_) chronoHideTimer_->start(2200);
+            } else if (task->hasError()) {
+                lastWorkerError_ = task->errorMessage();
+                if (chronoStatusLabel_) chronoStatusLabel_->setText(QStringLiteral("Ошибка проверки: ") + lastWorkerError_);
+                if (chronoHideTimer_) chronoHideTimer_->start(3500);
+                emit workerErrorOccurred(lastWorkerError_);
+            } else {
+                int jpConfirmed = 0;
+                int totalItems = 0;
+                int conflicts = 0;
+                if (task->result().has_value() && task->result().type() == typeid(core::OrderReport)) {
+                    const auto rep = std::any_cast<core::OrderReport>(task->result());
+                    totalItems = static_cast<int>(rep.items.size());
+                    for (const core::Item& it : rep.items) {
+                        const auto evIt = rep.evidence.constFind(it.uid);
+                        if (evIt != rep.evidence.constEnd() && evIt->hasJpStoreEvidence()) {
+                            ++jpConfirmed;
+                        }
+                    }
+                    conflicts = static_cast<int>(rep.conflictUids().size());
+                }
+                if (switchToChronoSort && libraryView_ != nullptr) {
+                    libraryView_->setSortBy(QStringLiteral("chronology"));
+                }
+                const QString who = cleanLabel.isEmpty()
+                                        ? QStringLiteral("Хронология выстроена")
+                                        : QStringLiteral("Хронология для «%1» выстроена").arg(cleanLabel);
+                QString detail;
+                if (jpConfirmed > 0) {
+                    detail = QStringLiteral(" (%1 из %2 по японским магазинам)").arg(jpConfirmed).arg(totalItems);
+                } else if (totalItems > 0) {
+                    detail = QStringLiteral(" (%1 работ)").arg(totalItems);
+                }
+                if (conflicts > 0) {
+                    detail += QStringLiteral(" · есть расхождения с фанатскими сайтами");
+                }
+                if (chronoStatusLabel_) chronoStatusLabel_->setText(who + detail);
+                if (chronoHideTimer_) chronoHideTimer_->start(2500);
+
+                showUndoToast(
+                    who + detail,
+                    [this, prevChrono, prevSort]() {
+                        if (!hasOpenProfile()) return;
+                        core::saveChronologyState(*store_, prevChrono);
+                        refreshChronologyOnly();
+                        if (libraryView_ != nullptr && !prevSort.isEmpty()) {
+                            libraryView_->setSortBy(prevSort);
+                        }
+                    });
+            }
+        }
+        task->deleteLater();
+    });
+
+    task->start();
+    return true;
+}
+
+bool MainWindow::startBackgroundChronologySweep(bool allowInHeadlessTest) {
+    if (closing_ || !hasOpenProfile() || demo_ || preview_ || !config_.autoCheckChronology ||
+        effectiveOfflineOnly() || isScanRunning() || isChronologyCheckRunning() || items_.empty()) {
+        return false;
+    }
+    if (!allowInHeadlessTest && qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")) {
+        return false;
+    }
+
+    // Group unchecked non-offline items by author (prioritizing currently opened author, then multi-work authors)
+    const QString activeAuthorKey = libraryView_ ? libraryView_->selectedAuthorKey() : QString();
+    QMap<QString, std::vector<core::Item>> byAuthor;
+    QMap<QString, QString> authorLabels;
+    for (const core::Item& it : items_) {
+        if (it.offline) continue;
+        const bool alreadyChecked = chronologyState_.checked.contains(it.uid);
+        const bool alreadyRankedAndDated =
+            chronologyState_.ranks.value(it.uid, 0) > 0 &&
+            !workMeta_.value(it.uid).releaseDate.trimmed().isEmpty();
+        if (alreadyChecked || alreadyRankedAndDated) {
+            continue;
+        }
+        const QString ak = it.author.trimmed().isEmpty()
+                               ? QStringLiteral("__none__")
+                               : core::canonicalAuthorKey(it.author);
+        byAuthor[ak].push_back(it);
+        if (!authorLabels.contains(ak)) {
+            authorLabels.insert(ak, it.author.trimmed().isEmpty() ? QStringLiteral("Без автора") : it.author.trimmed());
+        }
+    }
+    if (byAuthor.isEmpty()) {
+        return false;
+    }
+
+    struct AuthorBatch {
+        QString key;
+        QString label;
+        std::vector<core::Item> items;
+    };
+    std::vector<AuthorBatch> batches;
+    batches.reserve(static_cast<std::size_t>(byAuthor.size()));
+    for (auto it = byAuthor.begin(); it != byAuthor.end(); ++it) {
+        if (it.key() == QLatin1String("__none__") && it.value().size() < 2) {
+            continue;
+        }
+        batches.push_back({it.key(), authorLabels.value(it.key()), std::move(it.value())});
+    }
+    if (batches.empty()) {
+        return false;
+    }
+    std::stable_sort(batches.begin(), batches.end(), [&](const AuthorBatch& a, const AuthorBatch& b) {
+        const int aActive = (!activeAuthorKey.isEmpty() && a.key == activeAuthorKey) ? 0 : 1;
+        const int bActive = (!activeAuthorKey.isEmpty() && b.key == activeAuthorKey) ? 0 : 1;
+        if (aActive != bActive) return aActive < bActive;
+        const int aMulti = (a.items.size() >= 2) ? 0 : 1;
+        const int bMulti = (b.items.size() >= 2) ? 0 : 1;
+        if (aMulti != bMulti) return aMulti < bMulti;
+        return a.items.size() > b.items.size();
+    });
+
+    // Cap each quiet background sweep to ~40 items so it stays polite and fast
+    constexpr int kMaxItemsPerSweep = 40;
+    std::vector<AuthorBatch> selectedBatches;
+    int totalBudget = 0;
+    for (auto& b : batches) {
+        if (totalBudget >= kMaxItemsPerSweep && !selectedBatches.empty()) break;
+        totalBudget += static_cast<int>(b.items.size());
+        selectedBatches.push_back(std::move(b));
+    }
+    if (selectedBatches.empty()) {
+        return false;
+    }
+
+    const QString dbPath = store_->path();
+    const auto cookiesCopy = config_.exhentaiCookies;
+    const auto transport = chronoTransportHook_;
+    const int delayMs = (chronoDelayMs_ >= 0) ? chronoDelayMs_ : 900;
+    const quint64 gen = profileGeneration_;
+
+    if (chronoHideTimer_) chronoHideTimer_->stop();
+    if (chronoStatusLabel_) {
+        chronoStatusLabel_->setText(
+            QStringLiteral("Фоновая проверка хронологии (0/%1)…").arg(totalBudget));
+    }
+    if (chronoProgress_) {
+        chronoProgress_->setRange(0, std::max(1, totalBudget));
+        chronoProgress_->setValue(0);
+    }
+    if (chronoStopBtn_) chronoStopBtn_->setEnabled(true);
+    if (chronoBar_) chronoBar_->show();
+
+    auto work = [this, selectedBatches = std::move(selectedBatches), totalBudget, cookiesCopy, transport, delayMs, gen](
+                    core::Store& workerStore,
+                    const ProgressFn& progress,
+                    const CheckCancelFn& check) -> std::any {
+        int doneItems = 0;
+        int checkedAuthors = 0;
+        for (const AuthorBatch& batch : selectedBatches) {
+            check();
+            core::OrderVerifyOptions opts;
+            opts.exhentaiCookies = cookiesCopy;
+            opts.delayMs = delayMs;
+            opts.transport = transport;
+            opts.queryJpStores = true;
+            opts.queryBookWalker = true;
+            opts.check = check;
+            opts.progress = [&](int cur, int, const QString&) {
+                if (progress) {
+                    progress(std::min(totalBudget, doneItems + cur), totalBudget,
+                             QStringLiteral("Фоновая хронология (%1 · %2/%3)")
+                                 .arg(batch.label)
+                                 .arg(std::min(totalBudget, doneItems + cur))
+                                 .arg(totalBudget));
+                }
+            };
+            const core::OrderReport rep = core::verifyQueueOrder(batch.items, &workerStore, opts);
+            core::recordOrderReportChronology(workerStore, rep);
+            doneItems += static_cast<int>(batch.items.size());
+            ++checkedAuthors;
+
+            // Gently refresh LibraryView dates & chronology after each author finishes
+            QMetaObject::invokeMethod(
+                this,
+                [this, gen]() {
+                    if (!closing_ && profileGeneration_ == gen && hasOpenProfile()) {
+                        refreshChronologyOnly();
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+        return checkedAuthors;
+    };
+
+    auto* task = new BackgroundTask(
+        dbPath, QStringLiteral("Фоновая проверка хронологии"), mma::diag::newId(), gen, std::move(work), this);
+    chronoWorker_ = task;
+
+    connect(task, &BackgroundTask::statusChanged, this, [this, task](int cur, int total, const QString& msg) {
+        if (closing_ || chronoWorker_ != task || task->profileGeneration() != profileGeneration_) {
+            return;
+        }
+        if (chronoProgress_) {
+            chronoProgress_->setRange(0, std::max(1, total));
+            chronoProgress_->setValue(cur);
+        }
+        if (chronoStatusLabel_ && !msg.isEmpty()) {
+            chronoStatusLabel_->setText(msg);
+        }
+    });
+
+    connect(task, &QThread::finished, this, [this, task]() {
+        const bool isCurrent = (!closing_ && chronoWorker_ == task &&
+                                task->profileGeneration() == profileGeneration_ && hasOpenProfile());
+        if (chronoWorker_ == task) {
+            chronoWorker_ = nullptr;
+        }
+        if (isCurrent) {
+            refreshChronologyOnly();
+            if (task->wasCancelled()) {
+                if (chronoStatusLabel_) chronoStatusLabel_->setText(QStringLiteral("Фоновая проверка хронологии остановлена"));
+                if (chronoHideTimer_) chronoHideTimer_->start(2000);
+            } else if (task->hasError()) {
+                if (chronoBar_) chronoBar_->hide();
+            } else {
+                if (chronoStatusLabel_) {
+                    chronoStatusLabel_->setText(QStringLiteral("Фоновая хронология обновлена (японские магазины)"));
+                }
+                if (chronoHideTimer_) chronoHideTimer_->start(3000);
+            }
+        }
+        task->deleteLater();
+    });
+
+    task->start();
+    return true;
+}
+
+bool MainWindow::openChronologyCompareDialog(const std::vector<core::Item>& targets,
+                                             const QString& label) {
+    if (closing_ || !hasOpenProfile() || targets.empty()) {
+        return false;
+    }
+    AppConfig effCfg = config_;
+    effCfg.offlineOnly = effectiveOfflineOnly();
+    const QString cleanLabel = label.trimmed();
+    auto dlg = std::make_unique<OrderVerifyDialog>(
+        store_.get(), effCfg, targets, items_, cleanLabel, cleanLabel, /*autoStart=*/true, this);
+    if (chronoTransportHook_) {
+        dlg->setHttpTransport(chronoTransportHook_);
+    }
+    if (chronoDelayMs_ >= 0) {
+        dlg->setDelayMs(chronoDelayMs_);
+    }
+    if (dlg->exec() != QDialog::Accepted) {
+        return false;
+    }
+    const OrderDialogOutcome outcome = dlg->outcome();
+    if (outcome.action == OrderDialogOutcome::Action::ApplyOrder && !outcome.items.empty()) {
+        const core::ChronologyState prevChrono = chronologyState_;
+        const QString prevSort =
+            (libraryView_ && libraryView_->sortCombo())
+                ? libraryView_->sortCombo()->currentData().toString()
+                : QStringLiteral("author");
+
+        QStringList orderedUids;
+        orderedUids.reserve(static_cast<qsizetype>(outcome.items.size()));
+        for (const core::Item& it : outcome.items) {
+            orderedUids.append(it.uid);
+        }
+        const core::OrderReport rep = outcome.report.value_or(core::analyzeOrderEvidence(outcome.items, {}));
+        core::recordOrderReportChronology(*store_, rep, orderedUids);
+        refreshChronologyOnly();
+        if (libraryView_ != nullptr) {
+            libraryView_->setSortBy(QStringLiteral("chronology"));
+        }
+        showUndoToast(
+            QStringLiteral("Порядок для «%1» применён (%2 работ)")
+                .arg(cleanLabel.isEmpty() ? QStringLiteral("Библиотеки") : cleanLabel)
+                .arg(outcome.items.size()),
+            [this, prevChrono, prevSort]() {
+                if (!hasOpenProfile()) return;
+                core::saveChronologyState(*store_, prevChrono);
+                refreshChronologyOnly();
+                if (libraryView_ != nullptr && !prevSort.isEmpty()) {
+                    libraryView_->setSortBy(prevSort);
+                }
+            });
+        return true;
+    }
+    return applyOrderVerifyOutcome(outcome);
 }
 
 int MainWindow::addDroppedUidsToBuilder(const QStringList& uids) {

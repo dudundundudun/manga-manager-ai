@@ -51,6 +51,9 @@ core::JsonObject AppConfig::toJson() const {
     if (!allowCoverSha1) {
         obj.insert(QStringLiteral("allow_cover_sha1"), core::JsonValue(false));
     }
+    if (!autoCheckChronology) {
+        obj.insert(QStringLiteral("auto_check_chronology"), core::JsonValue(false));
+    }
     if (!sites.empty()) {
         core::JsonArray sArr;
         sArr.reserve(sites.size());
@@ -113,6 +116,9 @@ AppConfig AppConfig::fromJson(const core::JsonValue& v) {
     }
     if (const core::JsonValue* sha1 = obj.find(QStringLiteral("allow_cover_sha1")); sha1 && sha1->isBool()) {
         cfg.allowCoverSha1 = sha1->toBool(true);
+    }
+    if (const core::JsonValue* ac = obj.find(QStringLiteral("auto_check_chronology")); ac && ac->isBool()) {
+        cfg.autoCheckChronology = ac->toBool(true);
     }
     if (const core::JsonValue* sv = obj.find(QStringLiteral("sites")); sv && sv->isArray()) {
         for (const core::JsonValue& row : sv->asArray()) {
@@ -279,6 +285,15 @@ SettingsDialog::SettingsDialog(const AppConfig& initialConfig,
         QStringLiteral("Каталоги для поиска авторов, тегов и порядка глав работают автоматически в режиме «Авто» "
                        "и полностью отключаются в режиме «Только офлайн на этом ПК»."),
         QStringLiteral("muted"), true, sitesTab));
+
+    autoChronologyCheck_ = new QCheckBox(
+        QStringLiteral("Автоматически проверять хронологию и даты выхода в фоне (приоритет японских магазинов)"),
+        sitesTab);
+    autoChronologyCheck_->setChecked(initialConfig.autoCheckChronology);
+    autoChronologyCheck_->setToolTip(QStringLiteral(
+        "Программа спокойно и без нагрузки на интерфейс сверяет непроверенных авторов по DLsite, "
+        "BookWalker JP, Rakuten Kobo JP, DoujinLabo/FANZA и Melonbooks. В режиме «Только офлайн» не запускается."));
+    sitesL->addWidget(autoChronologyCheck_);
 
     sitesModeHintLabel_ = makeLabel(
         QStringLiteral("Тонкие параметры (cookies ExHentai, поиск по SHA-1 хешу обложки и шаблоны URL сайтов) "
@@ -566,6 +581,12 @@ void SettingsDialog::setExportComicInfo(bool enabled) {
     }
 }
 
+void SettingsDialog::setAutoCheckChronology(bool enabled) {
+    if (autoChronologyCheck_ != nullptr) {
+        autoChronologyCheck_->setChecked(enabled);
+    }
+}
+
 void SettingsDialog::loadSitesTable(const std::vector<core::SiteEntry>& entries) {
     if (sitesTable_ == nullptr) return;
     sitesTable_->setRowCount(static_cast<int>(entries.size()));
@@ -757,6 +778,8 @@ bool SettingsDialog::applyAndAccept() {
 
     outcome_.config.offlineOnly = isOffline;
     outcome_.config.allowCoverSha1 = allowSha1;
+    outcome_.config.autoCheckChronology =
+        (autoChronologyCheck_ == nullptr) || autoChronologyCheck_->isChecked();
     if (unslothUrlEdit_) aiObj.insert(QStringLiteral("unsloth_url"), unslothUrlEdit_->text().trimmed());
     if (unslothKeyEdit_) aiObj.insert(QStringLiteral("unsloth_api_key"), unslothKeyEdit_->text().trimmed());
     if (unslothModelCombo_) aiObj.insert(QStringLiteral("unsloth_model"), unslothModelCombo_->currentText().trimmed());

@@ -44,7 +44,7 @@ struct SearchFilter {
     std::optional<int> maxPages;
     QStringList includeTags;
     QStringList excludeTags;
-    QString sortBy = QStringLiteral("author");      ///< author | pages_desc | pages_asc | size_desc | date_desc | title
+    QString sortBy = QStringLiteral("author");      ///< author | chronology | pages_desc | pages_asc | size_desc | date_desc | title
 };
 
 struct SearchFacets {
@@ -58,12 +58,14 @@ SmartQuery parseSmartQuery(const QString& text);
 
 /// Apply visual filters + smart inline query and sort results cleanly (matches core/search.py filter_and_sort).
 /// Optional `authorAltNamesMap` (from `buildAuthorAlternateNamesMap`) enables searching authors by both JP and Latin spellings.
+/// Optional `chronologyRanks` (from `ChronologyState::ranks`) orders verified items chronologically when `sortBy == "chronology"`.
 std::vector<Item> filterAndSort(const std::vector<Item>& items,
                                 const SearchFilter& filter,
                                 const QMap<QString, WorkMeta>* metaMap = nullptr,
                                 const QSet<QString>* readyUids = nullptr,
                                 const QMap<QString, QString>* authorDisplayMap = nullptr,
-                                const QMap<QString, QStringList>* authorAltNamesMap = nullptr);
+                                const QMap<QString, QStringList>* authorAltNamesMap = nullptr,
+                                const QMap<QString, int>* chronologyRanks = nullptr);
 
 /// Summarize popular tags, languages, and max page count across the library.
 SearchFacets collectFacets(const std::vector<Item>& items,

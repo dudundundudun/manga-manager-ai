@@ -3,12 +3,15 @@
 #include "core/image_analysis.hpp"
 
 #include <QByteArray>
+#include <QFontMetrics>
 #include <QHash>
 #include <QPainter>
 #include <QPair>
 #include <QPixmap>
 #include <QStyleFactory>
 #include <QSvgRenderer>
+#include <QTextLayout>
+#include <QTextOption>
 
 #include <algorithm>
 #include <list>
@@ -282,6 +285,62 @@ QPushButton* makeButton(const QString& text,
         QObject::connect(w, &QPushButton::clicked, w, [onClick]() { onClick(); });
     }
     return w;
+}
+
+QStringList wrapElidedLines(const QFont& font, int maxWidth, int maxLines, const QString& text) {
+    QStringList out;
+    if (maxWidth <= 0 || maxLines <= 0) {
+        return out;
+    }
+
+    QString clean = text;
+    clean.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    clean.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    clean.replace(QLatin1Char('\t'), QLatin1Char(' '));
+    clean = clean.simplified();
+    if (clean.isEmpty()) {
+        return out;
+    }
+
+    const QFontMetrics fm(font);
+    QTextLayout layout(clean, font);
+    QTextOption opt;
+    opt.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    layout.setTextOption(opt);
+    layout.beginLayout();
+    for (int i = 0; i < maxLines; ++i) {
+        QTextLine line = layout.createLine();
+        if (!line.isValid()) {
+            break;
+        }
+        line.setLineWidth(maxWidth);
+        const int start = line.textStart();
+        const int len = line.textLength();
+        const bool isLast = (i + 1 == maxLines);
+        if (isLast && start + len < clean.size()) {
+            const QString remaining = clean.mid(start).trimmed();
+            out.append(fm.elidedText(remaining, Qt::ElideRight, maxWidth));
+            break;
+        }
+        out.append(clean.mid(start, len).trimmed());
+    }
+    layout.endLayout();
+    return out;
+}
+
+int drawWrappedElidedText(QPainter* painter, const QRect& rect, const QString& text) {
+    if (painter == nullptr || rect.width() <= 0 || rect.height() <= 0) {
+        return 0;
+    }
+    const QFontMetrics fm = painter->fontMetrics();
+    const int lineH = std::max(1, fm.lineSpacing());
+    const int maxLines = std::max(1, rect.height() / lineH);
+    const QStringList lines = wrapElidedLines(painter->font(), rect.width(), maxLines, text);
+    for (int i = 0; i < lines.size(); ++i) {
+        const QRect lineRect(rect.left(), rect.top() + i * lineH, rect.width(), lineH);
+        painter->drawText(lineRect, Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, lines[i]);
+    }
+    return static_cast<int>(lines.size());
 }
 
 }  // namespace mma::ui

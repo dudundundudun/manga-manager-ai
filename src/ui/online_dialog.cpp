@@ -322,13 +322,13 @@ void OnlineDialog::buildOrderTab() {
     tl->setSpacing(10);
 
     tl->addWidget(makeLabel(
-        QStringLiteral("Вставьте ссылку на серию (DLsite, Rakuten Kobo JP, Wikipedia) или просто скопируйте "
-                       "список названий по порядку — по одному в строке."),
+        QStringLiteral("Вставьте ссылку на серию японского магазина (DLsite, BookWalker JP, Rakuten Kobo JP) или Wikipedia, "
+                       "либо просто скопируйте список названий по порядку — по одному в строке."),
         QStringLiteral("muted"), true, tab));
 
     urlEdit_ = new QLineEdit(tab);
     urlEdit_->setPlaceholderText(
-        QStringLiteral("Ссылка на страницу серии (https://www.dlsite.com/... или kobo.com/...)"));
+        QStringLiteral("Ссылка на серию (dlsite.com/..., bookwalker.jp/series/..., kobo.com/...)"));
     btnFetchUrl_ = makeButton(QStringLiteral("Загрузить список"), [this]() { fetchFromUrl(); },
                               QStringLiteral("globe"), {}, {}, tab);
     auto* urlRow = new QHBoxLayout();

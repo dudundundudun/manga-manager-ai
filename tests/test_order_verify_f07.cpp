@@ -399,6 +399,376 @@ private slots:
         QCOMPARE(dlgUnsloth->outcome().provider, QStringLiteral("unsloth"));
         QVERIFY(dlgUnsloth->outcome().autoRun);
     }
+
+    void japanese_retail_store_strictly_outweighs_upload_sites_and_western_dbs() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString libDir = tmp.filePath(QStringLiteral("lib"));
+        const QString nFirst = QStringLiteral("[Kuroto] Story Alpha [EN]");
+        const QString nSecond = QStringLiteral("[Kuroto] Story Beta [EN]");
+        addChapterFolder(libDir, nFirst, Qt::cyan);
+        addChapterFolder(libDir, nSecond, Qt::darkGreen);
+
+        const ScanReport scanned = scanLibrary({libDir});
+        QCOMPARE(scanned.items.size(), static_cast<std::size_t>(2));
+        QHash<QString, Item> byName;
+        for (const Item& it : scanned.items) {
+            byName.insert(winFileName(it.path), it);
+        }
+        const Item& first = byName[nFirst];
+        const Item& second = byName[nSecond];
+
+        // ALL 3 upload sites + AniList + MangaUpdates put Second BEFORE First,
+        // while a SINGLE Japanese retail store (BookWalker JP) puts First BEFORE Second!
+        QMap<QString, ItemEvidence> evMap;
+        ItemEvidence e1 = buildLocalEvidence(first);
+        ItemEvidence e2 = buildLocalEvidence(second);
+
+        auto addFinding = [](ItemEvidence& ev, const QString& sid, const QString& date, int pos = 0) {
+            SourceFinding sf;
+            sf.sourceId = sid;
+            sf.sourceLabel = sourceMetaForId(sid).label;
+            sf.date = date;
+            sf.position = pos;
+            sf.series = pos > 0 ? QStringLiteral("Kuroto Series") : QString();
+            sf.title = ev.title;
+            ev.findings.insert(sid, sf);
+        };
+
+        // Japanese retail store: First appeared 2024-03-01 (#1), Second appeared 2024-09-15 (#2)
+        addFinding(e1, QStringLiteral("bookwalker"), QStringLiteral("2024-03-01"));
+        addFinding(e2, QStringLiteral("bookwalker"), QStringLiteral("2024-09-15"));
+
+        // Every non-store site disagrees (Second before First)!
+        for (const QString& sid : {QStringLiteral("exhentai"), QStringLiteral("ehentai"),
+                                   QStringLiteral("chaika"), QStringLiteral("anilist"),
+                                   QStringLiteral("mangaupdates")}) {
+            addFinding(e1, sid, QStringLiteral("2025-05-01"));
+            addFinding(e2, sid, QStringLiteral("2024-01-01"));
+        }
+
+        evMap.insert(e1.uid, e1);
+        evMap.insert(e2.uid, e2);
+
+        // Pass in WRONG initial order (second, first)
+        const OrderReport rep = analyzeOrderEvidence({second, first}, evMap,
+                                                     {QStringLiteral("BookWalker JP"), QStringLiteral("E-Hentai")});
+        QCOMPARE(rep.recommendedUids, QStringList({first.uid, second.uid}));
+
+        // BookWalker must be flagged as jpStore=true and come first in sourceOrders
+        QVERIFY(!rep.sourceOrders.empty());
+        QCOMPARE(rep.sourceOrders.front().sourceId, QStringLiteral("bookwalker"));
+        QVERIFY(rep.sourceOrders.front().jpStore);
+
+        // Conflict warning must explain Japanese store priority
+        bool sawJpStoreHint = false;
+        for (const OrderWarning& w : rep.warnings) {
+            if (w.kind == QLatin1String("source_conflict") &&
+                w.detail.contains(QStringLiteral("японскому магазину"))) {
+                sawJpStoreHint = true;
+            }
+        }
+        QVERIFY(sawJpStoreHint);
+
+        // AI payload must expose jp_store=true
+        const JsonObject payload = rep.toAiPayload();
+        const auto* ordersArr = payload.find(QStringLiteral("source_orders"));
+        QVERIFY(ordersArr != nullptr && ordersArr->isArray() && !ordersArr->asArray().empty());
+        QCOMPARE(ordersArr->asArray().front().asObject().value(QStringLiteral("jp_store")).toBool(false), true);
+    }
+
+    void verify_queue_order_discovers_bookwalker_series_when_dlsite_misses() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString libDir = tmp.filePath(QStringLiteral("lib"));
+        const QString dbPath = tmp.filePath(QStringLiteral("state.db"));
+
+        const QString nVol2 = QStringLiteral("[Yamada] Gal Mama Summer [EN]");
+        const QString nVol1 = QStringLiteral("[Yamada] Gal Mama Afterschool [EN]");
+        addChapterFolder(libDir, nVol2, Qt::red);
+        addChapterFolder(libDir, nVol1, Qt::blue);
+
+        const ScanReport scanned = scanLibrary({libDir});
+        QCOMPARE(scanned.items.size(), static_cast<std::size_t>(2));
+        QHash<QString, Item> byName;
+        for (const Item& it : scanned.items) {
+            byName.insert(winFileName(it.path), it);
+        }
+
+        auto mockTransport = [](const HttpRequest& req, const OnlineCancelCheck&) -> HttpResponse {
+            HttpResponse resp;
+            resp.statusCode = 200;
+            const QString decodedUrl = QUrl::fromPercentEncoding(req.url.toUtf8());
+            const QString lowerUrl = decodedUrl.toLower();
+
+            if (lowerUrl.contains(QStringLiteral("e-hentai.org/?f_search="))) {
+                if (lowerUrl.contains(QStringLiteral("summer"))) {
+                    resp.body = "<a href=\"https://e-hentai.org/g/200002/aaaaaaaaaa/\">Summer</a>";
+                } else {
+                    resp.body = "<a href=\"https://e-hentai.org/g/200001/bbbbbbbbbb/\">Afterschool</a>";
+                }
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("api.e-hentai.org/api.php"))) {
+                const QString bodyStr = QString::fromUtf8(req.body);
+                if (bodyStr.contains(QStringLiteral("200002"))) {
+                    // Reversed upload date: Summer uploaded EARLIER on E-Hentai!
+                    resp.body =
+                        QStringLiteral(
+                            "{\"gmetadata\":[{\"gid\":200002,\"token\":\"aaaaaaaaaa\","
+                            "\"title\":\"[Yamada] Gal Mama Summer\",\"title_jpn\":\"ギャルママ 夏休み\","
+                            "\"posted\":\"1704067200\",\"filecount\":\"180\",\"tags\":[\"artist:yamada\"]}]}")
+                            .toUtf8();
+                } else {
+                    resp.body =
+                        QStringLiteral(
+                            "{\"gmetadata\":[{\"gid\":200001,\"token\":\"bbbbbbbbbb\","
+                            "\"title\":\"[Yamada] Gal Mama Afterschool\",\"title_jpn\":\"ギャルママ 放課後\","
+                            "\"posted\":\"1735689600\",\"filecount\":\"180\",\"tags\":[\"artist:yamada\"]}]}")
+                            .toUtf8();
+                }
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("chaika.moe"))) {
+                resp.body = "{\"galleries\":[]}";
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("dlsite.com"))) {
+                resp.body = "<div class=\"search_result_nothing\">該当する作品はありません</div>";
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("bookwalker.jp/series/777"))) {
+                // BookWalker official series page (listed newest-first -> must reverse to chronological ascending!)
+                resp.body =
+                    QStringLiteral(
+                        "<h1>ギャルママ</h1>"
+                        "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de222/\">ギャルママ 夏休み</a></h3>"
+                        "<p class=\"t-c-tile-card__info --author\">著：Yamada</p>"
+                        "<p>配信開始日：2024年10月05日</p>"
+                        "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de111/\">ギャルママ 放課後</a></h3>"
+                        "<p class=\"t-c-tile-card__info --author\">著：Yamada</p>"
+                        "<p>配信開始日：2024年03月01日</p>")
+                        .toUtf8();
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("bookwalker.jp/search/"))) {
+                if (decodedUrl.contains(QStringLiteral("夏休み"))) {
+                    resp.body =
+                        QStringLiteral(
+                            "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de222/\">ギャルママ 夏休み</a></h3>"
+                            "<p class=\"t-c-tile-card__info --author\">著：Yamada</p>"
+                            "<a href=\"/series/777/\">Series</a>"
+                            "<p>配信開始日：2024年10月05日</p>")
+                            .toUtf8();
+                } else {
+                    resp.body =
+                        QStringLiteral(
+                            "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de111/\">ギャルママ 放課後</a></h3>"
+                            "<p class=\"t-c-tile-card__info --author\">著：Yamada</p>"
+                            "<a href=\"/series/777/\">Series</a>"
+                            "<p>配信開始日：2024年03月01日</p>")
+                            .toUtf8();
+                }
+                return resp;
+            }
+            resp.statusCode = 404;
+            return resp;
+        };
+
+        Store store(dbPath);
+        OrderVerifyOptions opts;
+        opts.delayMs = 0;
+        opts.transport = mockTransport;
+        const OrderReport report = verifyQueueOrder({byName[nVol2], byName[nVol1]}, &store, opts);
+
+        QCOMPARE(report.recommendedUids, QStringList({byName[nVol1].uid, byName[nVol2].uid}));
+        bool hasBwSeries = false;
+        for (const SourceOrder& so : report.sourceOrders) {
+            if (so.sourceId == QLatin1String("bookwalker_series")) {
+                hasBwSeries = true;
+                QVERIFY(so.jpStore);
+                QCOMPARE(so.orderedUids, QStringList({byName[nVol1].uid, byName[nVol2].uid}));
+            }
+        }
+        QVERIFY2(hasBwSeries, "BookWalker JP official series must be expanded and prioritized");
+    }
+
+    void library_author_one_click_chronology_background_sweep_and_offline_guard() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString homeDir = tmp.filePath(QStringLiteral("home"));
+        const QString libDir = tmp.filePath(QStringLiteral("lib"));
+
+        // Alphabetically: Alpha comes BEFORE Beta,
+        // BUT on BookWalker JP: Beta came out EARLIER (2024-03-01) than Alpha (2024-11-10)!
+        const QString nAlpha = QStringLiteral("[Kuroto] Alpha Story [EN]");
+        const QString nBeta = QStringLiteral("[Kuroto] Beta Story [EN]");
+        addChapterFolder(libDir, nAlpha, Qt::red);
+        addChapterFolder(libDir, nBeta, Qt::blue);
+
+        int httpCalls = 0;
+        auto mockTransport = [&httpCalls](const HttpRequest& req, const OnlineCancelCheck&) -> HttpResponse {
+            ++httpCalls;
+            HttpResponse resp;
+            resp.statusCode = 200;
+            const QString decodedUrl = QUrl::fromPercentEncoding(req.url.toUtf8());
+            const QString lowerUrl = decodedUrl.toLower();
+
+            if (lowerUrl.contains(QStringLiteral("e-hentai.org/?f_search="))) {
+                if (lowerUrl.contains(QStringLiteral("beta"))) {
+                    resp.body = "<a href=\"https://e-hentai.org/g/300001/aaaaaaaaaa/\">Beta</a>";
+                } else {
+                    resp.body = "<a href=\"https://e-hentai.org/g/300002/bbbbbbbbbb/\">Alpha</a>";
+                }
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("api.e-hentai.org/api.php"))) {
+                const QString bodyStr = QString::fromUtf8(req.body);
+                if (bodyStr.contains(QStringLiteral("300001"))) {
+                    // Reversed upload date on E-Hentai (Beta uploaded LATER than Alpha)
+                    resp.body =
+                        QStringLiteral(
+                            "{\"gmetadata\":[{\"gid\":300001,\"token\":\"aaaaaaaaaa\","
+                            "\"title\":\"[Kuroto] Beta Story\",\"title_jpn\":\"黒戸 ベータ物語\","
+                            "\"posted\":\"1740000000\",\"filecount\":\"40\",\"tags\":[\"artist:kuroto\"]}]}")
+                            .toUtf8();
+                } else {
+                    resp.body =
+                        QStringLiteral(
+                            "{\"gmetadata\":[{\"gid\":300002,\"token\":\"bbbbbbbbbb\","
+                            "\"title\":\"[Kuroto] Alpha Story\",\"title_jpn\":\"黒戸 アルファ物語\","
+                            "\"posted\":\"1704067200\",\"filecount\":\"40\",\"tags\":[\"artist:kuroto\"]}]}")
+                            .toUtf8();
+                }
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("chaika.moe"))) {
+                resp.body = "{\"galleries\":[]}";
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("dlsite.com"))) {
+                resp.body = "<div class=\"search_result_nothing\">該当する作品はありません</div>";
+                return resp;
+            }
+            if (lowerUrl.contains(QStringLiteral("bookwalker.jp/search/"))) {
+                if (decodedUrl.contains(QStringLiteral("ベータ"))) {
+                    resp.body =
+                        QStringLiteral(
+                            "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de901/\">黒戸 ベータ物語</a></h3>"
+                            "<p class=\"t-c-tile-card__info --author\">著：Kuroto</p>"
+                            "<p>配信開始日：2024年03月01日</p>")
+                            .toUtf8();
+                } else {
+                    resp.body =
+                        QStringLiteral(
+                            "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de902/\">黒戸 アルファ物語</a></h3>"
+                            "<p class=\"t-c-tile-card__info --author\">著：Kuroto</p>"
+                            "<p>配信開始日：2024年11月10日</p>")
+                            .toUtf8();
+                }
+                return resp;
+            }
+            resp.statusCode = 404;
+            return resp;
+        };
+
+        MainWindow w(homeDir, /*preview=*/false);
+        w.setChronologyTransportForTests(mockTransport, /*delayMs=*/0);
+        w.show();
+        QApplication::processEvents();
+
+        AppConfig cfg = w.config();
+        cfg.sources = {libDir};
+        w.applyConfig(cfg, true);
+        QVERIFY(w.waitForTasks(15000));
+        QCOMPARE(w.items().size(), static_cast<std::size_t>(2));
+
+        QHash<QString, Item> byName;
+        for (const Item& it : w.items()) {
+            byName.insert(winFileName(it.path), it);
+        }
+
+        // Open author Kuroto in LibraryView (WITHOUT sending anything to Builder!)
+        LibraryView* lv = w.libraryView();
+        lv->selectAuthorKey(canonicalAuthorKey(QStringLiteral("Kuroto")));
+        QApplication::processEvents();
+
+        QCOMPARE(w.builderView()->queuedItems().size(), std::size_t{0});
+        QVERIFY(lv->chronologySortButton()->isVisible());
+        QVERIFY(lv->chronologyCompareButton()->isVisible());
+        QVERIFY(lv->chronologySortButton()->text().contains(QStringLiteral("Kuroto")));
+        QVERIFY(lv->chronologyStatusLabel()->text().contains(QStringLiteral("не проверена")));
+        // Initially alphabetical: Alpha before Beta
+        QCOMPARE(lv->visibleItems().front().uid, byName[nAlpha].uid);
+
+        // 1) Click 1-click author chronology button -> checks BookWalker JP -> auto-sorts Beta BEFORE Alpha!
+        lv->chronologySortButton()->click();
+        QVERIFY(w.waitForTasks(15000));
+
+        QCOMPARE(w.builderView()->queuedItems().size(), std::size_t{0});  // Builder still untouched!
+        QCOMPARE(lv->sortCombo()->currentData().toString(), QStringLiteral("chronology"));
+        QCOMPARE(lv->visibleItems().size(), std::size_t{2});
+        QCOMPARE(lv->visibleItems()[0].uid, byName[nBeta].uid);
+        QCOMPARE(lv->visibleItems()[1].uid, byName[nAlpha].uid);
+        QVERIFY(lv->chronologyStatusLabel()->text().contains(QStringLiteral("2/2")));
+        QCOMPARE(lv->gridWidget()->item(0)->data(kCardRoleReleaseDate).toString(), QStringLiteral("2024-03-01"));
+        QCOMPARE(lv->gridWidget()->item(1)->data(kCardRoleReleaseDate).toString(), QStringLiteral("2024-11-10"));
+        QVERIFY(lv->gridWidget()->item(0)->toolTip().contains(QStringLiteral("2024-03-01")));
+
+        // Undo toast restores previous sort & state
+        QVERIFY(w.toastBar()->isVisible());
+        w.toastBar()->undoButton()->click();
+        QApplication::processEvents();
+        QCOMPARE(lv->sortCombo()->currentData().toString(), QStringLiteral("author"));
+        QCOMPARE(lv->visibleItems()[0].uid, byName[nAlpha].uid);
+
+        // 2) Background auto-chronology sweep fills unchecked authors silently and skips already-checked ones!
+        saveChronologyState(*w.store(), ChronologyState{});
+        for (const Item& it : w.items()) {
+            WorkMetaPatch clr;
+            clr.releaseDate = QString();
+            w.store()->saveWorkMeta(it.uid, clr);
+        }
+        w.refreshFromStore();
+        QVERIFY(w.startBackgroundChronologySweep(/*allowInHeadlessTest=*/true));
+        QVERIFY(w.waitForTasks(15000));
+
+        QCOMPARE(w.workMeta().value(byName[nBeta].uid).releaseDate, QStringLiteral("2024-03-01"));
+        QCOMPARE(w.workMeta().value(byName[nAlpha].uid).releaseDate, QStringLiteral("2024-11-10"));
+        QVERIFY(w.chronologyState().ranks.value(byName[nBeta].uid, 0) <
+                w.chronologyState().ranks.value(byName[nAlpha].uid, 0));
+
+        // Second sweep finds everything already checked -> returns false with 0 HTTP calls!
+        const int callsBeforeSecond = httpCalls;
+        QVERIFY(!w.startBackgroundChronologySweep(/*allowInHeadlessTest=*/true));
+        QCOMPARE(httpCalls, callsBeforeSecond);
+
+        // 3) Offline mode blocks both background sweep and manual author check with 0 HTTP calls!
+        saveChronologyState(*w.store(), ChronologyState{});
+        w.refreshFromStore();
+        AppConfig offCfg = w.config();
+        offCfg.offlineOnly = true;
+        w.applyConfig(offCfg, false);
+        const int callsBeforeOffline = httpCalls;
+        QVERIFY(!w.startBackgroundChronologySweep(/*allowInHeadlessTest=*/true));
+        QVERIFY(!w.verifyLibraryChronology(w.items(), QStringLiteral("Kuroto"), true));
+        QCOMPARE(httpCalls, callsBeforeOffline);
+
+        // 4) Settings toggle disables autoCheckChronology cleanly
+        AppConfig noAutoCfg = w.config();
+        noAutoCfg.offlineOnly = false;
+        noAutoCfg.autoCheckChronology = false;
+        w.applyConfig(noAutoCfg, false);
+        QVERIFY(!w.startBackgroundChronologySweep(/*allowInHeadlessTest=*/true));
+        auto settingsDlg = w.createSettingsDialog();
+        QVERIFY(settingsDlg->autoChronologyCheck() != nullptr);
+        QVERIFY(!settingsDlg->autoChronologyCheck()->isChecked());
+        settingsDlg->setAutoCheckChronology(true);
+        QVERIFY(settingsDlg->applyAndAccept());
+        QVERIFY(settingsDlg->outcome().config.autoCheckChronology);
+
+        w.close();
+    }
 };
 
 QTEST_MAIN(TestOrderVerifyF07)

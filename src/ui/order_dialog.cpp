@@ -130,9 +130,9 @@ void OrderVerifyDialog::buildAutoTab() {
     tl->setSpacing(10);
 
     summaryLabel_ = makeLabel(
-        QStringLiteral("Программа автоматически проверит все главы из «Сборки» сразу на нескольких каталогах "
-                       "(DLsite, E-Hentai, Chaika, AniList + даты фестивалей Comiket/COMITIA), сравнит их порядок "
-                       "и предупредит, если сайты расходятся."),
+        QStringLiteral("Программа автоматически проверит главы из «Сборки» в первую очередь по японским магазинам "
+                       "(DLsite, BookWalker JP, Rakuten Kobo JP, DoujinLabo/FANZA, Melonbooks — дата появления и порядок серии на сайте), "
+                       "сверит с E-Hentai/Chaika и датами Comiket/COMITIA и отдаст приоритет японскому сайту-продавцу."),
         QStringLiteral("muted"), true, tab);
     tl->addWidget(summaryLabel_);
 
@@ -197,7 +197,7 @@ void OrderVerifyDialog::buildAutoTab() {
         QStringLiteral("№"),
         QStringLiteral("Глава (папка)"),
         QStringLiteral("Серия / Яп. название"),
-        QStringLiteral("Официальная дата"),
+        QStringLiteral("Яп. магазин / офиц."),
         QStringLiteral("Другие сайты"),
         QStringLiteral("Статус"),
     });
@@ -329,12 +329,12 @@ void OrderVerifyDialog::buildManualTab() {
     tl->setSpacing(10);
 
     tl->addWidget(makeLabel(
-        QStringLiteral("Если нужно загрузить готовый порядок по конкретной ссылке (DLsite, Rakuten Kobo JP, Wikipedia) "
-                       "или вставить свой список вручную:"),
+        QStringLiteral("Если нужно загрузить готовый порядок по конкретной ссылке японского магазина "
+                       "(DLsite, BookWalker JP, Rakuten Kobo JP) или Wikipedia, либо вставить свой список вручную:"),
         QStringLiteral("muted"), true, tab));
 
     urlEdit_ = new QLineEdit(tab);
-    urlEdit_->setPlaceholderText(QStringLiteral("https://www.dlsite.com/maniax/works/series/=/series_id/SRI…"));
+    urlEdit_->setPlaceholderText(QStringLiteral("https://www.dlsite.com/.../series_id/SRI…  или  https://bookwalker.jp/series/…"));
     btnFetchUrl_ = makeButton(QStringLiteral("Загрузить список"), [this]() { fetchUrl(); },
                               QStringLiteral("globe"), {}, {}, tab);
     auto* urlRow = new QHBoxLayout();
@@ -491,9 +491,11 @@ void OrderVerifyDialog::populateReport(const core::OrderReport& report) {
 
     sourceCombo_->blockSignals(true);
     sourceCombo_->clear();
-    sourceCombo_->addItem(QStringLiteral("Итоговый порядок (сверка всех сайтов)"), QStringLiteral("consensus"));
+    sourceCombo_->addItem(QStringLiteral("Итоговый порядок (приоритет яп. магазинов)"), QStringLiteral("consensus"));
     for (const core::SourceOrder& so : report.sourceOrders) {
-        const QString tag = so.official ? QStringLiteral("официальный") : QStringLiteral("даты загрузки");
+        const QString tag = so.jpStore
+                                ? QStringLiteral("яп. магазин — приоритет")
+                                : (so.official ? QStringLiteral("официальный") : QStringLiteral("даты загрузки"));
         sourceCombo_->addItem(
             QStringLiteral("%1 — %2 из %3 (%4)")
                 .arg(so.label)
@@ -577,12 +579,36 @@ void OrderVerifyDialog::refreshTable() {
         table_->setItem(r, 2, serCell);
 
         QStringList offParts;
-        if (const auto dlSer = ev.findings.constFind(QStringLiteral("dlsite_series")); dlSer != ev.findings.constEnd()) {
-            offParts.append(!dlSer->date.isEmpty()
-                                ? QStringLiteral("DL #%1 · %2").arg(dlSer->position).arg(dlSer->date)
-                                : QStringLiteral("DL #%1").arg(dlSer->position));
-        } else if (const auto dl = ev.findings.constFind(QStringLiteral("dlsite")); dl != ev.findings.constEnd()) {
-            offParts.append(QStringLiteral("DL ") + (!dl->date.isEmpty() ? dl->date : dl->rjCode));
+        const QList<QPair<QString, QString>> storeSeriesList = {
+            {QStringLiteral("dlsite_series"), QStringLiteral("DL")},
+            {QStringLiteral("bookwalker_series"), QStringLiteral("BW")},
+            {QStringLiteral("kobo_series"), QStringLiteral("Kobo")},
+        };
+        const QList<QPair<QString, QString>> storeSingleList = {
+            {QStringLiteral("dlsite"), QStringLiteral("DL")},
+            {QStringLiteral("bookwalker"), QStringLiteral("BW")},
+            {QStringLiteral("kobo"), QStringLiteral("Kobo")},
+            {QStringLiteral("melonbooks"), QStringLiteral("Melon")},
+            {QStringLiteral("doujinlabo"), QStringLiteral("FANZA")},
+        };
+        QSet<QString> shownStoreTags;
+        for (const auto& [sid, tag] : storeSeriesList) {
+            if (const auto fIt = ev.findings.constFind(sid); fIt != ev.findings.constEnd()) {
+                offParts.append(!fIt->date.isEmpty()
+                                    ? QStringLiteral("%1 #%2 · %3").arg(tag).arg(fIt->position).arg(fIt->date)
+                                    : QStringLiteral("%1 #%2").arg(tag).arg(fIt->position));
+                shownStoreTags.insert(tag);
+            }
+        }
+        for (const auto& [sid, tag] : storeSingleList) {
+            if (shownStoreTags.contains(tag)) continue;
+            if (const auto fIt = ev.findings.constFind(sid); fIt != ev.findings.constEnd()) {
+                const QString val = !fIt->date.isEmpty() ? fIt->date : fIt->rjCode;
+                if (!val.isEmpty()) {
+                    offParts.append(tag + QLatin1Char(' ') + val);
+                    shownStoreTags.insert(tag);
+                }
+            }
         }
         if (!ev.eventLabel.isEmpty()) {
             if (!offParts.isEmpty()) {
@@ -593,7 +619,7 @@ void OrderVerifyDialog::refreshTable() {
                 offParts.append(ev.eventLabel);
             }
         }
-        for (const QString& sid : {QStringLiteral("anilist"), QStringLiteral("mangaupdates"), QStringLiteral("bookwalker")}) {
+        for (const QString& sid : {QStringLiteral("anilist"), QStringLiteral("mangaupdates")}) {
             if (const auto fIt = ev.findings.constFind(sid); fIt != ev.findings.constEnd() && !fIt->date.isEmpty()) {
                 const QString shortLbl = fIt->sourceLabel.section(QLatin1Char(' '), 0, 0);
                 offParts.append(shortLbl + QLatin1Char(' ') + fIt->date);
@@ -622,6 +648,9 @@ void OrderVerifyDialog::refreshTable() {
         if (conflictUids.contains(it.uid)) {
             stCell = new QTableWidgetItem(QStringLiteral("! Расхождение"));
             stCell->setForeground(QBrush(QColor(QStringLiteral("#ff9b85"))));
+        } else if (ev.hasJpStoreEvidence()) {
+            stCell = new QTableWidgetItem(QStringLiteral("Яп. магазин"));
+            stCell->setForeground(QBrush(QColor(QString::fromUtf8(kColorMint))));
         } else if (!ev.bestOfficialDate().first.isEmpty()) {
             stCell = new QTableWidgetItem(QStringLiteral("Официально"));
             stCell->setForeground(QBrush(QColor(QString::fromUtf8(kColorMint))));

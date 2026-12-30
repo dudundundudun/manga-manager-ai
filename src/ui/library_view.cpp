@@ -23,6 +23,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QScrollBar>
 #include <QShortcut>
 #include <QSize>
 #include <QStyle>
@@ -35,10 +36,14 @@ namespace mma::ui {
 
 namespace {
 
-constexpr int kCardW = 188;
-constexpr int kCardH = 294;
-constexpr int kCoverW = 168;
-constexpr int kCoverH = 216;
+constexpr int kCardW = 216;
+constexpr int kCardH = 360;
+constexpr int kCardOuterMargin = 4;
+constexpr int kCardInnerPad = 9;
+constexpr int kCoverW = kCardW - 2 * kCardInnerPad;  // 198
+constexpr int kCoverH = 212;
+constexpr int kTitleTopGap = 8;
+constexpr int kTitleH = 98;  // 6 wrapped lines at 12px DemiBold (~190 chars)
 
 constexpr int kRoleIndex = kCardRoleIndex;
 constexpr int kRoleInReady = kCardRoleInReady;
@@ -51,6 +56,34 @@ constexpr int kRoleStackCount = kCardRoleStackCount;
 constexpr int kRoleStackLanguages = kCardRoleStackLanguages;
 constexpr int kRoleStackPinned = kCardRoleStackPinned;
 constexpr int kRoleStackReason = kCardRoleStackReason;
+constexpr int kRoleReleaseDate = kCardRoleReleaseDate;
+constexpr int kRoleChronoSource = kCardRoleChronoSource;
+
+bool containsStandaloneToken(QStringView haystack, QStringView needle) {
+    if (needle.isEmpty() || haystack.size() < needle.size()) {
+        return false;
+    }
+    const bool numericToken = needle.front().isDigit();
+    qsizetype pos = 0;
+    while (pos <= haystack.size() - needle.size()) {
+        const qsizetype found = haystack.indexOf(needle, pos, Qt::CaseInsensitive);
+        if (found < 0) {
+            return false;
+        }
+        const bool leftOk = (found == 0) ||
+                            (numericToken ? !haystack[found - 1].isDigit()
+                                          : !haystack[found - 1].isLetterOrNumber());
+        const qsizetype after = found + needle.size();
+        const bool rightOk = (after >= haystack.size()) ||
+                             (numericToken ? !haystack[after].isDigit()
+                                           : !haystack[after].isLetterOrNumber());
+        if (leftOk && rightOk) {
+            return true;
+        }
+        pos = found + 1;
+    }
+    return false;
+}
 
 class CoverCardDelegate final : public QStyledItemDelegate {
 public:
@@ -58,7 +91,7 @@ public:
         : QStyledItemDelegate(parent), itemsPtr_(itemsPtr) {}
 
     QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
-        return QSize(kCardW + 12, kCardH + 12);
+        return QSize(kCardW + 2 * kCardOuterMargin, kCardH + 2 * kCardOuterMargin);
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
@@ -74,12 +107,14 @@ public:
         const int stackCount = index.data(kRoleStackCount).toInt();
         const QString stackLangs = index.data(kRoleStackLanguages).toString();
         const bool stackPinned = index.data(kRoleStackPinned).toBool();
+        const QString releaseDate = index.data(kRoleReleaseDate).toString();
 
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing, true);
         painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-        const QRect rect = option.rect.adjusted(6, 6, -6, -6);
+        const QRect rect =
+            option.rect.adjusted(kCardOuterMargin, kCardOuterMargin, -kCardOuterMargin, -kCardOuterMargin);
         const bool selected = (option.state & QStyle::State_Selected) != 0;
         const bool hover = (option.state & QStyle::State_MouseOver) != 0;
 
@@ -89,7 +124,7 @@ public:
         painter->setPen(QPen(border, selected ? 1.5 : 1.0));
         painter->drawRoundedRect(rect, 12, 12);
 
-        const QRect covRect(rect.left() + 10, rect.top() + 10, kCoverW, kCoverH);
+        const QRect covRect(rect.left() + kCardInnerPad, rect.top() + kCardInnerPad, kCoverW, kCoverH);
         QPainterPath clip;
         clip.addRoundedRect(covRect, 8, 8);
         painter->save();
@@ -133,7 +168,10 @@ public:
             painter->drawText(favRect, Qt::AlignCenter, QStringLiteral("★"));
         }
 
+        const int bottomBadgeY = covRect.bottom() - (progress > 0.0 ? 27 : 25);
+
         // Stacked versions pill on bottom-right of cover (D12)
+        int stackPillW = 0;
         if (stackCount > 1) {
             const QString stackText = stackLangs.isEmpty()
                                           ? QStringLiteral("%1 верс.").arg(stackCount)
@@ -143,14 +181,35 @@ public:
             stf.setWeight(QFont::DemiBold);
             painter->setFont(stf);
             const QFontMetrics sfm = painter->fontMetrics();
-            const int sw = std::min(covRect.width() - 12, sfm.horizontalAdvance(stackText) + 12);
-            const QRect sr(covRect.right() - sw - 5, covRect.bottom() - 26, sw, 20);
+            stackPillW = std::min(covRect.width() - 12, sfm.horizontalAdvance(stackText) + 12);
+            const QRect sr(covRect.right() - stackPillW - 5, bottomBadgeY, stackPillW, 20);
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(stackPinned ? QStringLiteral("#25362c") : QStringLiteral("#261f42")));
             painter->drawRoundedRect(sr, 5, 5);
             painter->setPen(QColor(stackPinned ? kColorMint : QStringLiteral("#e2d6ff")));
             painter->drawText(sr, Qt::AlignCenter,
                               sfm.elidedText(stackText, Qt::ElideRight, sr.width() - 6));
+        }
+
+        // Chapter / volume / part pill on bottom-left of cover so included chapters are visible at a glance
+        const QString chapterBadge = formatCardChapterBadge(item);
+        if (!chapterBadge.isEmpty()) {
+            const int availW = covRect.width() - 12 - (stackPillW > 0 ? stackPillW + 6 : 0);
+            if (availW >= 36) {
+                QFont cf(QStringLiteral("Segoe UI"));
+                cf.setPixelSize(11);
+                cf.setWeight(QFont::DemiBold);
+                painter->setFont(cf);
+                const QFontMetrics cfm = painter->fontMetrics();
+                const int cw = std::min(availW, cfm.horizontalAdvance(chapterBadge) + 12);
+                const QRect cr(covRect.left() + 6, bottomBadgeY, cw, 20);
+                painter->setPen(QPen(QColor(QStringLiteral("#7c67e8")), 1.0));
+                painter->setBrush(QColor(19, 23, 36, 232));
+                painter->drawRoundedRect(cr, 5, 5);
+                painter->setPen(QColor(QStringLiteral("#f3efff")));
+                painter->drawText(cr, Qt::AlignCenter,
+                                  cfm.elidedText(chapterBadge, Qt::ElideRight, cr.width() - 8));
+            }
         }
 
         struct Badge {
@@ -191,25 +250,24 @@ public:
         }
 
         QFont tf(QStringLiteral("Segoe UI"));
-        tf.setPixelSize(13);
+        tf.setPixelSize(12);
         tf.setWeight(QFont::DemiBold);
         painter->setFont(tf);
         painter->setPen(QColor(kColorText));
-        QString displayTitle = !item.title.isEmpty() ? item.title : core::winFileName(item.path);
-        if (!item.number.isEmpty() && !displayTitle.contains(item.number)) {
-            displayTitle += QStringLiteral(" · %1").arg(item.number);
-        }
-        const QRect titleRect(rect.left() + 10, covRect.bottom() + 8, kCoverW, 34);
-        painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, displayTitle);
+        const QString displayTitle = formatCardDisplayTitle(item);
+        const QRect titleRect(rect.left() + kCardInnerPad, covRect.bottom() + kTitleTopGap, kCoverW, kTitleH);
+        drawWrappedElidedText(painter, titleRect, displayTitle);
 
         QFont sf(QStringLiteral("Segoe UI"));
         sf.setPixelSize(11);
         painter->setFont(sf);
         painter->setPen(QColor(authorDisplay.isEmpty() ? kColorGold : kColorMuted));
-        const QString sub = QStringLiteral("%1 стр. · %2")
-                                .arg(item.pages.size())
-                                .arg(authorDisplay.isEmpty() ? QStringLiteral("Без автора") : authorDisplay);
-        const QRect subRect(rect.left() + 10, rect.bottom() - 22, kCoverW, 18);
+        const QString shortDate = releaseDate.size() >= 7 ? releaseDate.left(7) : releaseDate;
+        const QString authLabel = authorDisplay.isEmpty() ? QStringLiteral("Без автора") : authorDisplay;
+        const QString sub = shortDate.isEmpty()
+                                ? QStringLiteral("%1 стр. · %2").arg(item.pages.size()).arg(authLabel)
+                                : QStringLiteral("%1 · %2 стр. · %3").arg(shortDate).arg(item.pages.size()).arg(authLabel);
+        const QRect subRect(rect.left() + kCardInnerPad, rect.bottom() - 25, kCoverW, 18);
         painter->drawText(subRect, Qt::AlignLeft | Qt::AlignVCenter,
                           painter->fontMetrics().elidedText(sub, Qt::ElideRight, subRect.width()));
         painter->restore();
@@ -220,6 +278,53 @@ private:
 };
 
 }  // namespace
+
+QString formatCardChapterBadge(const core::Item& item) {
+    QStringList parts;
+    const QString vol = item.volume.trimmed();
+    const QString num = item.number.trimmed();
+    const QString mk = item.marker.trimmed();
+    if (!vol.isEmpty()) {
+        parts.append(num.isEmpty() ? QStringLiteral("Том %1").arg(vol) : QStringLiteral("Т.%1").arg(vol));
+    }
+    if (!num.isEmpty()) {
+        parts.append(QStringLiteral("Гл. %1").arg(num));
+    }
+    if (!mk.isEmpty()) {
+        const auto info = core::lookupMarker(mk);
+        parts.append((info.has_value() && !info->label.isEmpty()) ? info->label : mk);
+    }
+    return parts.join(QStringLiteral(" · "));
+}
+
+QString formatCardDisplayTitle(const core::Item& item) {
+    QString base = item.title.trimmed();
+    if (base.isEmpty()) {
+        const QString fn = core::winFileName(item.path);
+        base = item.isArchive ? core::pathStem(fn) : fn;
+    }
+    QStringList suffixes;
+    const QString vol = item.volume.trimmed();
+    const QString num = item.number.trimmed();
+    const QString mk = item.marker.trimmed();
+    if (!vol.isEmpty() && !containsStandaloneToken(base, vol)) {
+        suffixes.append(num.isEmpty() ? QStringLiteral("Том %1").arg(vol) : QStringLiteral("Т.%1").arg(vol));
+    }
+    if (!num.isEmpty() && !containsStandaloneToken(base, num)) {
+        suffixes.append(QStringLiteral("Гл. %1").arg(num));
+    }
+    if (!mk.isEmpty()) {
+        const auto info = core::lookupMarker(mk);
+        const QString mkLabel = (info.has_value() && !info->label.isEmpty()) ? info->label : mk;
+        if (!containsStandaloneToken(base, mk) && !containsStandaloneToken(base, mkLabel)) {
+            suffixes.append(mkLabel);
+        }
+    }
+    if (!suffixes.isEmpty()) {
+        base += QStringLiteral(" · ") + suffixes.join(QStringLiteral(" · "));
+    }
+    return base;
+}
 
 AuthorListWidget::AuthorListWidget(QWidget* parent) : QListWidget(parent) {
     setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -587,6 +692,7 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent) {
 
     sortCombo_ = new QComboBox(content);
     sortCombo_->addItem(QStringLiteral("По автору"), QStringLiteral("author"));
+    sortCombo_->addItem(QStringLiteral("Хронология (по выходу)"), QStringLiteral("chronology"));
     sortCombo_->addItem(QStringLiteral("По названию"), QStringLiteral("title"));
     sortCombo_->addItem(QStringLiteral("Больше страниц"), QStringLiteral("pages_desc"));
     sortCombo_->addItem(QStringLiteral("Меньше страниц"), QStringLiteral("pages_asc"));
@@ -698,8 +804,43 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent) {
     chipsBar_->hide();
     contentL->addWidget(chipsBar_);
 
+    auto* summaryRow = new QHBoxLayout();
+    summaryRow->setContentsMargins(0, 0, 0, 0);
+    summaryRow->setSpacing(10);
     summaryLabel_ = makeLabel(QStringLiteral("Показано: 0"), QStringLiteral("tiny"), false, content);
-    contentL->addWidget(summaryLabel_);
+    chronoStatusLabel_ = makeLabel({}, QStringLiteral("tiny"), false, content);
+    chronoStatusLabel_->hide();
+    chronoSortBtn_ = makeButton(
+        QStringLiteral("Выстроить хронологию"),
+        [this]() {
+            if (!visibleItems_.empty()) {
+                emit requestVerifyLibraryChronology(visibleItems_, currentContextLabel());
+            }
+        },
+        QStringLiteral("sparkle"),
+        QStringLiteral("mini"),
+        QStringLiteral("Проверить порядок выхода по японским магазинам (DLsite, BookWalker JP, Kobo JP, "
+                       "DoujinLabo/FANZA, Melonbooks) и расставить карточки в хронологическом порядке"),
+        content);
+    chronoSortBtn_->hide();
+    chronoCompareBtn_ = makeButton(
+        QStringLiteral("Сверка…"),
+        [this]() {
+            if (!visibleItems_.empty()) {
+                emit requestOpenChronologyCompare(visibleItems_, currentContextLabel());
+            }
+        },
+        QStringLiteral("globe"),
+        QStringLiteral("flat"),
+        QStringLiteral("Открыть подробную таблицу сверки дат и серий по сайтам без отправки в «Сборку»"),
+        content);
+    chronoCompareBtn_->hide();
+    summaryRow->addWidget(summaryLabel_);
+    summaryRow->addWidget(chronoStatusLabel_);
+    summaryRow->addStretch(1);
+    summaryRow->addWidget(chronoSortBtn_);
+    summaryRow->addWidget(chronoCompareBtn_);
+    contentL->addLayout(summaryRow);
 
     grid_ = new LibraryCardGrid(&visibleItems_, content);
     grid_->setItemDelegate(new CoverCardDelegate(&visibleItems_, grid_));
@@ -772,6 +913,19 @@ LibraryView::LibraryView(QWidget* parent) : QWidget(parent) {
         if (keys.isEmpty() || !keys.contains(ak)) keys = {ak};
 
         QMenu menu(this);
+        menu.addAction(svgIcon(QStringLiteral("sparkle")),
+                       QStringLiteral("Выстроить хронологию «%1» (яп. магазины)").arg(disp),
+                       [this, ak, disp]() {
+                           std::vector<core::Item> authorItems;
+                           for (const core::Item& it : allItems_) {
+                               if (!it.author.isEmpty() && core::canonicalAuthorKey(it.author) == ak) {
+                                   authorItems.push_back(it);
+                               }
+                           }
+                           if (!authorItems.empty()) {
+                               emit requestVerifyLibraryChronology(authorItems, disp);
+                           }
+                       });
         menu.addAction(svgIcon(QStringLiteral("grid")),
                        QStringLiteral("Показать «%1» в «Связи»").arg(disp),
                        [this, ak]() { emit requestShowAuthorInGraph(ak); });
@@ -1452,7 +1606,8 @@ void LibraryView::applyFilter() {
     if (!usedSemantic) {
         visibleItems_ = core::filterAndSort(
             allItems_, flt, &workMeta_, &readyUids_, &authorDisplayMap_,
-            authorAltNames_.isEmpty() ? nullptr : &authorAltNames_);
+            authorAltNames_.isEmpty() ? nullptr : &authorAltNames_,
+            chronologyState_.ranks.isEmpty() ? nullptr : &chronologyState_.ranks);
     }
 
     if (!activeShelfKey_.isEmpty()) {
@@ -1492,10 +1647,37 @@ void LibraryView::applyFilter() {
             continue;
         }
         auto* card = new QListWidgetItem(grid_);
+        const QString dispAuth =
+            it.author.isEmpty() ? QString()
+                                : authorDisplayMap_.value(core::canonicalAuthorKey(it.author), it.author);
+        const QString displayTitle = formatCardDisplayTitle(it);
+        const QString chapterBadge = formatCardChapterBadge(it);
+        const QString rawName = core::winFileName(it.path);
+        const auto metaIt = workMeta_.constFind(it.uid);
+        const QString relDate = (metaIt != workMeta_.constEnd()) ? metaIt->releaseDate.trimmed() : QString();
+        const QString chronoSrc = chronologyState_.sources.value(it.uid);
+
+        QStringList details{displayTitle};
+        if (!chapterBadge.isEmpty()) {
+            details.append(QStringLiteral("Главы / том  ·  ") + chapterBadge);
+        }
+        if (!relDate.isEmpty()) {
+            details.append(chronoSrc.isEmpty()
+                               ? QStringLiteral("Дата выхода  ·  %1").arg(relDate)
+                               : QStringLiteral("Дата выхода  ·  %1 (%2)").arg(relDate, chronoSrc));
+        }
+        if (!rawName.isEmpty() && rawName.compare(displayTitle, Qt::CaseInsensitive) != 0) {
+            details.append(QStringLiteral("Файл / папка  ·  ") + rawName);
+        }
+        QStringList metaBits;
+        metaBits.append(QStringLiteral("%1 стр.").arg(it.pages.size()));
+        if (!it.lang.isEmpty()) metaBits.append(it.lang);
+        metaBits.append(dispAuth.isEmpty() ? QStringLiteral("Без автора") : dispAuth);
+        details.append(metaBits.join(QStringLiteral("  ·  ")));
+
         if (it.xml.contains(QStringLiteral("harvester_id"))) {
             const QString id = it.xml.value(QStringLiteral("harvester_id")).toString();
             const auto info = it.comicInfo();
-            QStringList details{it.title};
             if (!id.isEmpty()) details.append(QStringLiteral("Публикация  ·  ") + id);
             if (!info.series.isEmpty()) {
                 const bool gallery = id.startsWith(QStringLiteral("gid:")) ||
@@ -1504,17 +1686,16 @@ void LibraryView::applyFilter() {
             }
             if (!it.translator.isEmpty()) details.append(QStringLiteral("Группа перевода  ·  ") + it.translator);
             if (!info.urls.isEmpty()) details.append(QStringLiteral("Web  ·  ") + info.urls.join(QStringLiteral(", ")));
-            // XML and filenames are untrusted. Qt tooltips can otherwise render supplied HTML.
-            card->setToolTip(QStringLiteral("<div>") +
-                             details.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
-                             QStringLiteral("</div>"));
         }
+        // XML and filenames are untrusted. Qt tooltips can otherwise render supplied HTML.
+        card->setToolTip(QStringLiteral("<div>") +
+                         details.join(QLatin1Char('\n')).toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                         QStringLiteral("</div>"));
         card->setData(kRoleIndex, i);
         card->setData(kRoleInReady, readyUids_.contains(it.uid));
-        const QString dispAuth =
-            it.author.isEmpty() ? QString()
-                                : authorDisplayMap_.value(core::canonicalAuthorKey(it.author), it.author);
         card->setData(kRoleAuthorDisplay, dispAuth);
+        card->setData(kRoleReleaseDate, relDate);
+        card->setData(kRoleChronoSource, chronoSrc);
         const auto rpIt = readingStates_.constFind(it.uid);
         if (rpIt != readingStates_.constEnd()) {
             card->setData(kRoleProgress, rpIt->progressFraction());
@@ -1548,8 +1729,109 @@ void LibraryView::applyFilter() {
                   .arg(visibleItems_.size())
                   .arg(allItems_.size())
             : QStringLiteral("Показано: %1 из %2").arg(visibleItems_.size()).arg(allItems_.size()));
+
+    // Author / filtered-view chronology status & 1-click verify buttons (no Builder required!)
+    const bool hasMultiple = visibleItems_.size() >= 2;
+    const bool isAuthorFocused =
+        (!currentAuthorKey_.isEmpty() && currentAuthorKey_ != QLatin1String("__all__") &&
+         currentAuthorKey_ != QLatin1String("__none__")) ||
+        selectedAuthorKeys_.size() == 1;
+    if (chronoSortBtn_ != nullptr && chronoCompareBtn_ != nullptr && chronoStatusLabel_ != nullptr) {
+        if (hasMultiple) {
+            int verifiedCount = 0;
+            for (const core::Item& it : visibleItems_) {
+                const bool hasRank = chronologyState_.ranks.value(it.uid, 0) > 0;
+                const auto mIt = workMeta_.constFind(it.uid);
+                const bool hasDate = (mIt != workMeta_.constEnd() && !mIt->releaseDate.trimmed().isEmpty());
+                if (hasRank || hasDate) {
+                    ++verifiedCount;
+                }
+            }
+            if (verifiedCount == static_cast<int>(visibleItems_.size())) {
+                chronoStatusLabel_->setText(QStringLiteral("· Хронология проверена (%1/%2)")
+                                                .arg(verifiedCount)
+                                                .arg(visibleItems_.size()));
+            } else if (verifiedCount > 0) {
+                chronoStatusLabel_->setText(QStringLiteral("· Хронология: %1 из %2")
+                                                .arg(verifiedCount)
+                                                .arg(visibleItems_.size()));
+            } else {
+                chronoStatusLabel_->setText(QStringLiteral("· Хронология ещё не проверена"));
+            }
+            chronoStatusLabel_->show();
+            const QString ctx = currentContextLabel();
+            chronoSortBtn_->setText(
+                (isAuthorFocused && !ctx.isEmpty())
+                    ? QStringLiteral("Выстроить хронологию (%1)").arg(ctx.left(24))
+                    : QStringLiteral("Выстроить хронологию"));
+            chronoSortBtn_->show();
+            chronoCompareBtn_->show();
+        } else {
+            chronoStatusLabel_->hide();
+            chronoSortBtn_->hide();
+            chronoCompareBtn_->hide();
+        }
+    }
+
     updateFilterBadge();
     rebuildFilterChips();
+}
+
+void LibraryView::setChronologyState(const core::ChronologyState& state) {
+    chronologyState_ = state;
+    applyFilter();
+}
+
+void LibraryView::updateChronologyMetadata(const QMap<QString, core::WorkMeta>& workMeta,
+                                           const core::ChronologyState& state) {
+    QSet<QString> prevSelUids;
+    for (const core::Item& it : selectedItems()) {
+        prevSelUids.insert(it.uid);
+    }
+    const int prevScroll = (grid_ && grid_->verticalScrollBar()) ? grid_->verticalScrollBar()->value() : 0;
+
+    workMeta_ = workMeta;
+    chronologyState_ = state;
+    applyFilter();
+
+    if (!prevSelUids.isEmpty() && grid_ != nullptr) {
+        grid_->blockSignals(true);
+        for (int r = 0; r < grid_->count(); ++r) {
+            QListWidgetItem* li = grid_->item(r);
+            if (li == nullptr) continue;
+            const int idx = li->data(kRoleIndex).toInt();
+            if (idx >= 0 && static_cast<std::size_t>(idx) < visibleItems_.size() &&
+                prevSelUids.contains(visibleItems_[static_cast<std::size_t>(idx)].uid)) {
+                li->setSelected(true);
+            }
+        }
+        grid_->blockSignals(false);
+    }
+    if (grid_ && grid_->verticalScrollBar()) {
+        grid_->verticalScrollBar()->setValue(prevScroll);
+    }
+}
+
+void LibraryView::setSortBy(const QString& sortCode) {
+    if (sortCombo_ == nullptr) return;
+    const int idx = sortCombo_->findData(sortCode);
+    if (idx < 0) return;
+    if (sortCombo_->currentIndex() != idx) {
+        sortCombo_->setCurrentIndex(idx);
+    } else {
+        applyFilter();
+    }
+}
+
+QString LibraryView::currentContextLabel() const {
+    if (selectedAuthorKeys_.size() == 1) {
+        return authorDisplayMap_.value(selectedAuthorKeys_.first(), selectedAuthorKeys_.first());
+    }
+    if (!currentAuthorKey_.isEmpty() && currentAuthorKey_ != QLatin1String("__all__") &&
+        currentAuthorKey_ != QLatin1String("__none__")) {
+        return authorDisplayMap_.value(currentAuthorKey_, currentAuthorKey_);
+    }
+    return QString();
 }
 
 void LibraryView::updateFilterBadge() {

@@ -186,6 +186,29 @@ bool isCancelError(const OnlineError& exc) {
     return msg.contains(QStringLiteral("остановлен")) || msg.contains(QStringLiteral("отменен"));
 }
 
+bool isStoreSeriesSource(const QString& sid) {
+    return sid == QLatin1String("dlsite_series") ||
+           sid == QLatin1String("bookwalker_series") ||
+           sid == QLatin1String("kobo_series");
+}
+
+QString extractJpLookupQuery(const Item& it, const ItemEvidence& ev, const QString& qBase) {
+    if (!ev.titleJp.isEmpty()) {
+        const QString clean = extractCleanJpTitle(ev.titleJp);
+        if (clean.size() >= 2) return clean;
+    }
+    if (hasJpRe().match(qBase).hasMatch()) {
+        return qBase;
+    }
+    for (const QString& v : it.parsed.variants) {
+        if (hasJpRe().match(v).hasMatch()) {
+            const QString clean = extractCleanJpTitle(v);
+            if (clean.size() >= 2) return clean;
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 // ============================================================================
@@ -193,43 +216,91 @@ bool isCancelError(const OnlineError& exc) {
 // ============================================================================
 
 SourceMetaInfo sourceMetaForId(const QString& sourceId) {
+    // Tier 1: Japanese retail store official series listings (site release order + appearance date)
     if (sourceId == QLatin1String("dlsite_series")) {
-        return {sourceId, QStringLiteral("DLsite (официальная серия)"), 100, true};
+        return {sourceId, QStringLiteral("DLsite (официальная серия)"), 380, true, true};
     }
+    if (sourceId == QLatin1String("bookwalker_series")) {
+        return {sourceId, QStringLiteral("BookWalker JP (официальная серия)"), 360, true, true};
+    }
+    if (sourceId == QLatin1String("kobo_series")) {
+        return {sourceId, QStringLiteral("Rakuten Kobo JP (официальная серия)"), 350, true, true};
+    }
+    // Tier 2: Japanese retail store product pages (date the manga appeared on the Japanese store)
     if (sourceId == QLatin1String("dlsite")) {
-        return {sourceId, QStringLiteral("DLsite (даты выхода)"), 90, true};
-    }
-    if (sourceId == QLatin1String("events_titles")) {
-        return {sourceId, QStringLiteral("События и номера (Comiket / части)"), 82, true};
-    }
-    if (sourceId == QLatin1String("anilist")) {
-        return {sourceId, QStringLiteral("AniList (даты и связи)"), 76, true};
-    }
-    if (sourceId == QLatin1String("mangaupdates")) {
-        return {sourceId, QStringLiteral("MangaUpdates"), 74, true};
+        return {sourceId, QStringLiteral("DLsite (дата в магазине)"), 300, true, true};
     }
     if (sourceId == QLatin1String("bookwalker")) {
-        return {sourceId, QStringLiteral("BookWalker JP"), 70, true};
+        return {sourceId, QStringLiteral("BookWalker JP (дата в магазине)"), 280, true, true};
     }
+    if (sourceId == QLatin1String("kobo")) {
+        return {sourceId, QStringLiteral("Rakuten Kobo JP (дата в магазине)"), 270, true, true};
+    }
+    if (sourceId == QLatin1String("melonbooks")) {
+        return {sourceId, QStringLiteral("Melonbooks (дата в магазине)"), 260, true, true};
+    }
+    if (sourceId == QLatin1String("doujinlabo")) {
+        return {sourceId, QStringLiteral("DoujinLabo / FANZA (дата в магазине)"), 250, true, true};
+    }
+    // Tier 3: Local print event tags & explicit sequel numbers
+    if (sourceId == QLatin1String("events_titles")) {
+        return {sourceId, QStringLiteral("События и номера (Comiket / части)"), 82, true, false};
+    }
+    // Tier 4: International manga encyclopedias
+    if (sourceId == QLatin1String("anilist")) {
+        return {sourceId, QStringLiteral("AniList (даты и связи)"), 70, true, false};
+    }
+    if (sourceId == QLatin1String("mangaupdates")) {
+        return {sourceId, QStringLiteral("MangaUpdates"), 68, true, false};
+    }
+    // Tier 5: Fan/scanlation upload sites (lowest priority — never outvote a Japanese retail store)
     if (sourceId == QLatin1String("exhentai")) {
-        return {sourceId, QStringLiteral("ExHentai (дата загрузки)"), 46, false};
+        return {sourceId, QStringLiteral("ExHentai (дата загрузки)"), 25, false, false};
     }
     if (sourceId == QLatin1String("ehentai")) {
-        return {sourceId, QStringLiteral("E-Hentai (дата загрузки)"), 44, false};
+        return {sourceId, QStringLiteral("E-Hentai (дата загрузки)"), 24, false, false};
     }
     if (sourceId == QLatin1String("chaika")) {
-        return {sourceId, QStringLiteral("Chaika Archive (дата загрузки)"), 44, false};
+        return {sourceId, QStringLiteral("Chaika Archive (дата загрузки)"), 24, false, false};
     }
-    return {sourceId, sourceId, 50, false};
+    return {sourceId, sourceId, 50, false, false};
+}
+
+QPair<QString, QString> ItemEvidence::bestJpStoreDate() const {
+    static const QStringList kJpStoreOrder = {
+        QStringLiteral("dlsite_series"), QStringLiteral("bookwalker_series"),
+        QStringLiteral("kobo_series"),   QStringLiteral("dlsite"),
+        QStringLiteral("bookwalker"),    QStringLiteral("kobo"),
+        QStringLiteral("melonbooks"),    QStringLiteral("doujinlabo"),
+    };
+    for (const QString& sid : kJpStoreOrder) {
+        const auto it = findings.constFind(sid);
+        if (it != findings.constEnd() && !it->date.isEmpty()) {
+            return {it->date, it->sourceLabel};
+        }
+    }
+    return {};
+}
+
+bool ItemEvidence::hasJpStoreEvidence() const {
+    for (auto it = findings.constBegin(); it != findings.constEnd(); ++it) {
+        if (sourceMetaForId(it.key()).jpStore && (it->position > 0 || !it->date.isEmpty())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 QPair<QString, QString> ItemEvidence::bestOfficialDate() const {
-    static const QStringList kOfficialOrder = {
-        QStringLiteral("dlsite_series"), QStringLiteral("dlsite"),
+    const auto jp = bestJpStoreDate();
+    if (!jp.first.isEmpty()) {
+        return jp;
+    }
+    static const QStringList kOtherOfficialOrder = {
         QStringLiteral("events_titles"), QStringLiteral("anilist"),
-        QStringLiteral("mangaupdates"),  QStringLiteral("bookwalker"),
+        QStringLiteral("mangaupdates"),
     };
-    for (const QString& sid : kOfficialOrder) {
+    for (const QString& sid : kOtherOfficialOrder) {
         const auto it = findings.constFind(sid);
         if (it != findings.constEnd() && !it->date.isEmpty()) {
             return {it->date, it->sourceLabel};
@@ -347,6 +418,9 @@ JsonObject OrderReport::toAiPayload() const {
                 entry.insert(QStringLiteral("relations"), JsonValue(std::move(rels)));
             }
             if (!f.note.isEmpty()) entry.insert(QStringLiteral("note"), JsonValue(f.note));
+            if (sourceMetaForId(f.sourceId).jpStore) {
+                entry.insert(QStringLiteral("jp_store"), JsonValue(true));
+            }
             if (!entry.empty()) {
                 siteData.insert(f.sourceLabel, JsonValue(std::move(entry)));
             }
@@ -390,6 +464,7 @@ JsonObject OrderReport::toAiPayload() const {
         JsonObject oo;
         oo.insert(QStringLiteral("source"), JsonValue(so.label));
         oo.insert(QStringLiteral("official"), JsonValue(so.official));
+        oo.insert(QStringLiteral("jp_store"), JsonValue(so.jpStore));
         oo.insert(QStringLiteral("order_folders"), JsonValue(std::move(folders)));
         ordersArr.push_back(JsonValue(std::move(oo)));
     }
@@ -801,18 +876,21 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
     }
 
     // 1) Build per-source orderings for every source with sortable info for >= 2 items
+    //    Japanese retail stores come strictly first (series order + site appearance date).
     static const QStringList kSourcePriority = {
-        QStringLiteral("dlsite_series"), QStringLiteral("dlsite"),
-        QStringLiteral("events_titles"), QStringLiteral("anilist"),
-        QStringLiteral("mangaupdates"),  QStringLiteral("bookwalker"),
-        QStringLiteral("exhentai"),      QStringLiteral("ehentai"),
-        QStringLiteral("chaika"),
+        QStringLiteral("dlsite_series"),     QStringLiteral("bookwalker_series"),
+        QStringLiteral("kobo_series"),       QStringLiteral("dlsite"),
+        QStringLiteral("bookwalker"),        QStringLiteral("kobo"),
+        QStringLiteral("melonbooks"),        QStringLiteral("doujinlabo"),
+        QStringLiteral("events_titles"),     QStringLiteral("anilist"),
+        QStringLiteral("mangaupdates"),      QStringLiteral("exhentai"),
+        QStringLiteral("ehentai"),           QStringLiteral("chaika"),
     };
 
     auto sortKeyForSource = [&](const QString& uid, const QString& sid) {
         const ItemEvidence& ev = evidenceMap[uid];
         const SourceFinding& f = ev.findings[sid];
-        if (sid == QLatin1String("dlsite_series") && f.position > 0) {
+        if (isStoreSeriesSource(sid) && f.position > 0) {
             return std::make_tuple(0, f.series, f.position, 0, 0,
                                    f.date.isEmpty() ? QStringLiteral("9999-99-99") : f.date,
                                    0.0, origPos.value(uid));
@@ -857,11 +935,11 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
             std::sort(covered.begin(), covered.end(), [&](const QString& a, const QString& b) {
                 return sortKeyForSource(a, sid) < sortKeyForSource(b, sid);
             });
-            sourceOrders.push_back(SourceOrder{sid, sm.label, sm.weight, sm.official, covered, notes});
+            sourceOrders.push_back(SourceOrder{sid, sm.label, sm.weight, sm.official, sm.jpStore, covered, notes});
         }
     }
 
-    // 2) Pairwise weighted votes & cross-source conflicts
+    // 2) Pairwise weighted votes & cross-source conflicts (with strict Japanese retail store priority)
     auto strictlyBefore = [&](const QString& sid, const QString& u, const QString& v) -> int {
         const ItemEvidence& eu = evidenceMap[u];
         const ItemEvidence& ev = evidenceMap[v];
@@ -871,8 +949,9 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
         const SourceFinding& fu = fuIt.value();
         const SourceFinding& fv = fvIt.value();
 
-        if (sid == QLatin1String("dlsite_series")) {
-            if (!fu.series.isEmpty() && fu.series == fv.series && fu.position > 0 && fv.position > 0) {
+        if (isStoreSeriesSource(sid)) {
+            const bool sameSeries = (fu.series == fv.series) || (!fu.url.isEmpty() && fu.url == fv.url);
+            if (sameSeries && fu.position > 0 && fv.position > 0) {
                 return (fu.position < fv.position) ? -1 : ((fu.position > fv.position) ? 1 : 0);
             }
         }
@@ -907,6 +986,7 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
     };
 
     QMap<QPair<QString, QString>, QPair<int, int>> pairVotes;
+    QMap<QPair<QString, QString>, QPair<int, int>> jpStorePairVotes;
     QMap<QPair<QString, QString>, std::vector<PairEvidenceEntry>> pairEvidence;
 
     for (const SourceOrder& so : sourceOrders) {
@@ -917,9 +997,11 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
                 const int rel = strictlyBefore(so.sourceId, u, v);
                 if (rel < 0) {
                     pairVotes[{u, v}].first += so.weight;
+                    if (so.jpStore) jpStorePairVotes[{u, v}].first += so.weight;
                     pairEvidence[{u, v}].push_back({so.sourceId, so.label, -1, so.notes.value(u), so.notes.value(v)});
                 } else if (rel > 0) {
                     pairVotes[{u, v}].second += so.weight;
+                    if (so.jpStore) jpStorePairVotes[{u, v}].second += so.weight;
                     pairEvidence[{u, v}].push_back({so.sourceId, so.label, 1, so.notes.value(u), so.notes.value(v)});
                 }
             }
@@ -945,15 +1027,24 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
                 const QPair<QString, QString> pairKey = uFirst ? QPair<QString, QString>{u, v}
                                                                : QPair<QString, QString>{v, u};
                 if (rtype == QLatin1String("SEQUEL")) {
-                    if (uFirst) pairVotes[pairKey].first += 85;
-                    else pairVotes[pairKey].second += 85;
+                    if (uFirst) pairVotes[pairKey].first += 80;
+                    else pairVotes[pairKey].second += 80;
                 } else if (rtype == QLatin1String("PREQUEL")) {
-                    if (uFirst) pairVotes[pairKey].second += 85;
-                    else pairVotes[pairKey].first += 85;
+                    if (uFirst) pairVotes[pairKey].second += 80;
+                    else pairVotes[pairKey].first += 80;
                 }
             }
         }
     }
+
+    // Decide effective winner for a pair: Japanese retail store evidence strictly overrides non-store votes!
+    auto effectivePairVotes = [&](const QString& u, const QString& v) -> QPair<int, int> {
+        if (const auto jpIt = jpStorePairVotes.constFind({u, v});
+            jpIt != jpStorePairVotes.constEnd() && jpIt->first != jpIt->second) {
+            return *jpIt;
+        }
+        return pairVotes.value({u, v}, {0, 0});
+    };
 
     // Weighted Copeland/Borda win score + deterministic secondary sort + adjacent pairwise swap pass
     QHash<QString, double> winScore;
@@ -961,8 +1052,7 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
     for (auto it = pairVotes.constBegin(); it != pairVotes.constEnd(); ++it) {
         const QString& u = it.key().first;
         const QString& v = it.key().second;
-        const int wuv = it.value().first;
-        const int wvu = it.value().second;
+        const auto [wuv, wvu] = effectivePairVotes(u, v);
         if (wuv > wvu) {
             winScore[u] -= (wuv - wvu);
             winScore[v] += (wuv - wvu);
@@ -974,12 +1064,14 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
 
     auto consensusKey = [&](const QString& u) {
         const ItemEvidence& ev = evidenceMap[u];
+        const QString jpD = ev.bestJpStoreDate().first;
         const QString offD = ev.bestOfficialDate().first;
         const QString anyD = ev.bestAnyDate().first;
+        const auto jpT = parseDateTuple(jpD).value_or(std::make_tuple(9999, 12, 31));
         const auto offT = parseDateTuple(offD).value_or(std::make_tuple(9999, 12, 31));
         const auto anyT = parseDateTuple(anyD).value_or(std::make_tuple(9999, 12, 31));
-        const int hasAny = (!anyD.isEmpty() || ev.partRank.has_value()) ? 0 : 1;
-        return std::make_tuple(hasAny, winScore.value(u), offT, anyT, origPos.value(u));
+        const int hasAny = (!anyD.isEmpty() || ev.hasJpStoreEvidence() || ev.partRank.has_value()) ? 0 : 1;
+        return std::make_tuple(hasAny, winScore.value(u), jpT, offT, anyT, origPos.value(u));
     };
 
     QStringList recommended = uids;
@@ -993,10 +1085,12 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
             const QString& a = recommended[k];
             const QString& b = recommended[k + 1];
             bool bBeforeA = false;
-            if (const auto itAB = pairVotes.constFind({a, b}); itAB != pairVotes.constEnd()) {
-                bBeforeA = itAB->second > itAB->first;
-            } else if (const auto itBA = pairVotes.constFind({b, a}); itBA != pairVotes.constEnd()) {
-                bBeforeA = itBA->first > itBA->second;
+            if (pairVotes.contains({a, b})) {
+                const auto [wab, wba] = effectivePairVotes(a, b);
+                bBeforeA = wba > wab;
+            } else if (pairVotes.contains({b, a})) {
+                const auto [wba, wab] = effectivePairVotes(b, a);
+                bBeforeA = wba > wab;
             }
             if (bBeforeA) {
                 recommended.swapItemsAt(k, k + 1);
@@ -1030,11 +1124,21 @@ OrderReport analyzeOrderEvidence(const std::vector<Item>& items,
         if (bestNeg != nullptr && bestPos != nullptr) {
             const QString nameU = !evidenceMap[u].title.isEmpty() ? evidenceMap[u].title : evidenceMap[u].folderName;
             const QString nameV = !evidenceMap[v].title.isEmpty() ? evidenceMap[v].title : evidenceMap[v].folderName;
-            const bool onlyUploadDisagree =
-                sourceMetaForId(bestNeg->sid).official != sourceMetaForId(bestPos->sid).official;
-            const QString hint = onlyUploadDisagree
-                                     ? QStringLiteral(" (На E-Hentai / Chaika даты отражают загрузку перевода, а не официальный выход в Японии — проверьте с ИИ или оставьте официальный порядок.)")
-                                     : QStringLiteral(" (Оба источника авторитетны — рекомендуем сверить порядок с ИИ или проверить стык глав.)");
+            const SourceMetaInfo negMeta = sourceMetaForId(bestNeg->sid);
+            const SourceMetaInfo posMeta = sourceMetaForId(bestPos->sid);
+            QString hint;
+            if (negMeta.jpStore != posMeta.jpStore) {
+                hint = QStringLiteral(
+                    " (Приоритет отдан японскому магазину — дате появления и порядку на сайте-продавце; "
+                    "на других сайтах дата часто отражает позднюю загрузку перевода.)");
+            } else if (negMeta.official != posMeta.official) {
+                hint = QStringLiteral(
+                    " (На E-Hentai / Chaika даты отражают загрузку перевода, а не официальный выход в Японии — "
+                    "проверьте с ИИ или оставьте официальный порядок.)");
+            } else {
+                hint = QStringLiteral(
+                    " (Оба источника авторитетны — рекомендуем сверить порядок на японском сайте-продавце или с ИИ.)");
+            }
             OrderWarning w;
             w.severity = QStringLiteral("conflict");
             w.kind = QStringLiteral("source_conflict");
@@ -1243,7 +1347,9 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
 
     const QMap<QString, WorkMeta> metaMap = (store != nullptr) ? store->allWorkMeta() : QMap<QString, WorkMeta>{};
     QMap<QString, ItemEvidence> evidenceMap;
-    QStringList discoveredSeriesUrls;
+    QStringList discoveredDlsiteSeriesUrls;
+    QStringList discoveredBookWalkerSeriesUrls;
+    QStringList discoveredKoboSeriesUrls;
     QStringList sitesTouched;
     const bool useEx = hasExhentaiCookies(options.exhentaiCookies);
 
@@ -1366,7 +1472,12 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
                 }
             }
 
-            // 4) DLsite (RJ code or clean JP title)
+            // 4) PRIMARY AUTHORITY: Japanese retail stores (appearance/release date + official store series order)
+            const QString jpQ = extractJpLookupQuery(it, ev, qBase);
+            const QString storeQuery = !jpQ.isEmpty() ? jpQ : qBase;
+            bool hasJpStoreHit = false;
+
+            // 4a) DLsite (Maniax doujinshi + DLsite Books commercial manga, RJ/BJ code or JP title)
             std::optional<OnlineHit> dlHit;
             if (!ev.rjCode.isEmpty()) {
                 try {
@@ -1376,21 +1487,26 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
                     if (isCancelError(exc)) throw;
                 }
             }
-            if (!dlHit.has_value()) {
-                const QString jpQ = !ev.titleJp.isEmpty()
-                                        ? extractCleanJpTitle(ev.titleJp)
-                                        : (hasJpRe().match(qBase).hasMatch() ? qBase : QString());
-                if (jpQ.size() >= 2) {
-                    try {
-                        const auto dlHits = searchDlsite(jpQ, 4, options.check, options.transport);
-                        markSite(QStringLiteral("DLsite"));
-                        dlHit = pickRelevantOrderHit(dlHits, it, jpQ, options.verifier);
-                    } catch (const OnlineError& exc) {
-                        if (isCancelError(exc)) throw;
-                    }
+            if (!dlHit.has_value() && jpQ.size() >= 2) {
+                try {
+                    const auto dlHits = searchDlsite(jpQ, 4, options.check, options.transport);
+                    markSite(QStringLiteral("DLsite"));
+                    dlHit = pickRelevantOrderHit(dlHits, it, jpQ, options.verifier);
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
+                }
+            }
+            if (!dlHit.has_value() && options.queryJpStores && jpQ.size() >= 2) {
+                try {
+                    const auto dlBookHits = searchDlsiteBooks(jpQ, 4, options.check, options.transport);
+                    markSite(QStringLiteral("DLsite Books"));
+                    dlHit = pickRelevantOrderHit(dlBookHits, it, jpQ, options.verifier);
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
                 }
             }
             if (dlHit.has_value()) {
+                hasJpStoreHit = true;
                 SourceFinding sf;
                 sf.sourceId = QStringLiteral("dlsite");
                 sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
@@ -1406,15 +1522,122 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
                 if (!dlHit->rjCode.isEmpty()) ev.rjCode = dlHit->rjCode;
                 if (!dlHit->series.isEmpty()) ev.seriesName = dlHit->series;
                 if (!dlHit->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = dlHit->titleJp;
-                if (!dlHit->seriesUrl.isEmpty() && !discoveredSeriesUrls.contains(dlHit->seriesUrl)) {
-                    discoveredSeriesUrls.append(dlHit->seriesUrl);
+                if (!dlHit->seriesUrl.isEmpty() && !discoveredDlsiteSeriesUrls.contains(dlHit->seriesUrl)) {
+                    discoveredDlsiteSeriesUrls.append(dlHit->seriesUrl);
                 }
                 newTags.append(dlHit->tags);
                 if (!dlHit->url.isEmpty()) newSourceUrl = dlHit->url;
             }
 
-            // 5) AniList fallback (commercial / tankobon manga)
-            if (!dlHit.has_value() && !qBase.isEmpty() && ev.eventLabel.isEmpty()) {
+            // 4b) BookWalker JP (major Japanese digital manga store — release date + official series page)
+            if (!hasJpStoreHit && (options.queryJpStores || options.queryBookWalker) && storeQuery.size() >= 2) {
+                try {
+                    const auto bwHits = searchBookWalkerJp(storeQuery, 4, options.check, options.transport);
+                    markSite(QStringLiteral("BookWalker JP"));
+                    if (const auto bestBw = pickRelevantOrderHit(bwHits, it, jpQ, options.verifier); bestBw.has_value()) {
+                        hasJpStoreHit = true;
+                        SourceFinding sf;
+                        sf.sourceId = QStringLiteral("bookwalker");
+                        sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
+                        sf.date = bestBw->date;
+                        sf.series = bestBw->series;
+                        sf.title = bestBw->title;
+                        sf.titleJp = bestBw->titleJp;
+                        sf.author = bestBw->author;
+                        sf.url = bestBw->url;
+                        ev.findings.insert(sf.sourceId, std::move(sf));
+                        if (!bestBw->series.isEmpty() && ev.seriesName.isEmpty()) ev.seriesName = bestBw->series;
+                        if (!bestBw->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = bestBw->titleJp;
+                        if (!bestBw->seriesUrl.isEmpty() &&
+                            !discoveredBookWalkerSeriesUrls.contains(bestBw->seriesUrl)) {
+                            discoveredBookWalkerSeriesUrls.append(bestBw->seriesUrl);
+                        }
+                        if (!bestBw->url.isEmpty()) newSourceUrl = bestBw->url;
+                    }
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
+                }
+            }
+
+            // 4c) Rakuten Kobo JP (numbered JP e-book series + release dates)
+            if (!hasJpStoreHit && options.queryJpStores && storeQuery.size() >= 2) {
+                try {
+                    const auto koboHits = searchKoboJp(storeQuery, 4, options.check, options.transport);
+                    markSite(QStringLiteral("Rakuten Kobo JP"));
+                    if (const auto bestKobo = pickRelevantOrderHit(koboHits, it, jpQ, options.verifier); bestKobo.has_value()) {
+                        hasJpStoreHit = true;
+                        SourceFinding sf;
+                        sf.sourceId = QStringLiteral("kobo");
+                        sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
+                        sf.date = bestKobo->date;
+                        sf.series = bestKobo->series;
+                        sf.title = bestKobo->title;
+                        sf.titleJp = bestKobo->titleJp;
+                        sf.author = bestKobo->author;
+                        sf.url = bestKobo->url;
+                        ev.findings.insert(sf.sourceId, std::move(sf));
+                        if (!bestKobo->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = bestKobo->titleJp;
+                        if (!bestKobo->seriesUrl.isEmpty() &&
+                            !discoveredKoboSeriesUrls.contains(bestKobo->seriesUrl)) {
+                            discoveredKoboSeriesUrls.append(bestKobo->seriesUrl);
+                        }
+                        if (!bestKobo->url.isEmpty()) newSourceUrl = bestKobo->url;
+                    }
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
+                }
+            }
+
+            // 4d) DoujinLabo (FANZA catalog mirror accessible without JP VPN)
+            if (!hasJpStoreHit && options.queryJpStores && storeQuery.size() >= 2) {
+                try {
+                    const auto dlLaboHits = searchDoujinLabo(storeQuery, 4, options.check, options.transport);
+                    markSite(QStringLiteral("DoujinLabo / FANZA"));
+                    if (const auto bestLabo = pickRelevantOrderHit(dlLaboHits, it, jpQ, options.verifier); bestLabo.has_value()) {
+                        hasJpStoreHit = true;
+                        SourceFinding sf;
+                        sf.sourceId = QStringLiteral("doujinlabo");
+                        sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
+                        sf.date = bestLabo->date;
+                        sf.title = bestLabo->title;
+                        sf.titleJp = bestLabo->titleJp;
+                        sf.author = bestLabo->author;
+                        sf.url = bestLabo->url;
+                        ev.findings.insert(sf.sourceId, std::move(sf));
+                        if (!bestLabo->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = bestLabo->titleJp;
+                        if (!bestLabo->url.isEmpty()) newSourceUrl = bestLabo->url;
+                    }
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
+                }
+            }
+
+            // 4e) Melonbooks (major Japanese print/digital doujinshi & manga retailer)
+            if (!hasJpStoreHit && options.queryJpStores && storeQuery.size() >= 2) {
+                try {
+                    const auto melHits = searchMelonbooks(storeQuery, 4, options.check, options.transport);
+                    markSite(QStringLiteral("Melonbooks"));
+                    if (const auto bestMel = pickRelevantOrderHit(melHits, it, jpQ, options.verifier); bestMel.has_value()) {
+                        hasJpStoreHit = true;
+                        SourceFinding sf;
+                        sf.sourceId = QStringLiteral("melonbooks");
+                        sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
+                        sf.date = bestMel->date;
+                        sf.title = bestMel->title;
+                        sf.titleJp = bestMel->titleJp;
+                        sf.author = bestMel->author;
+                        sf.url = bestMel->url;
+                        ev.findings.insert(sf.sourceId, std::move(sf));
+                        if (!bestMel->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = bestMel->titleJp;
+                        if (!bestMel->url.isEmpty()) newSourceUrl = bestMel->url;
+                    }
+                } catch (const OnlineError& exc) {
+                    if (isCancelError(exc)) throw;
+                }
+            }
+
+            // 5) AniList fallback (only when no Japanese retail store matched)
+            if (!hasJpStoreHit && !qBase.isEmpty() && ev.eventLabel.isEmpty()) {
                 try {
                     const auto alHits = searchAniList(qBase, 3, options.check, options.transport);
                     markSite(QStringLiteral("AniList"));
@@ -1437,8 +1660,8 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
                 }
             }
 
-            // 5b) Optional MangaUpdates / BookWalker commercial fallbacks
-            if (!dlHit.has_value() && options.queryMangaUpdates && !qBase.isEmpty()) {
+            // 5b) Optional MangaUpdates commercial fallback
+            if (!hasJpStoreHit && options.queryMangaUpdates && !qBase.isEmpty()) {
                 try {
                     const auto muHits = searchMangaUpdates(qBase, 4, options.check, options.transport);
                     markSite(QStringLiteral("MangaUpdates"));
@@ -1454,25 +1677,6 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
                         ev.findings.insert(sf.sourceId, std::move(sf));
                         if (!bestMu->titleJp.isEmpty() && ev.titleJp.isEmpty()) ev.titleJp = bestMu->titleJp;
                         newTags.append(bestMu->tags);
-                    }
-                } catch (const OnlineError& exc) {
-                    if (isCancelError(exc)) throw;
-                }
-            }
-            if (!dlHit.has_value() && options.queryBookWalker && !qBase.isEmpty()) {
-                try {
-                    const auto bwHits = searchBookWalkerJp(qBase, 4, options.check, options.transport);
-                    markSite(QStringLiteral("BookWalker JP"));
-                    if (const auto bestBw = pickRelevantOrderHit(bwHits, it, ev.titleJp, options.verifier); bestBw.has_value()) {
-                        SourceFinding sf;
-                        sf.sourceId = QStringLiteral("bookwalker");
-                        sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
-                        sf.date = bestBw->date;
-                        sf.title = bestBw->title;
-                        sf.titleJp = bestBw->titleJp;
-                        sf.author = bestBw->author;
-                        sf.url = bestBw->url;
-                        ev.findings.insert(sf.sourceId, std::move(sf));
                     }
                 } catch (const OnlineError& exc) {
                     if (isCancelError(exc)) throw;
@@ -1540,48 +1744,109 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
         evidenceMap.insert(it.uid, buildLocalEvidence(it, metaIt != metaMap.constEnd() ? &metaIt.value() : nullptr));
     }
 
-    // 6) Official DLsite SRI Series Expansion
-    if (!discoveredSeriesUrls.isEmpty() && !stoppedEarly) {
+    // 6) Official Japanese Retail Store Series Expansion (DLsite SRI, BookWalker JP, Rakuten Kobo JP)
+    auto applyStoreSeries = [&](const QString& sourceId, const SeriesListResult& sRes) {
+        const QString fallbackSeries = !sRes.title.isEmpty() ? sRes.title : sRes.url;
+        for (const Item& it : items) {
+            ItemEvidence& ev = evidenceMap[it.uid];
+            const int pos = matchSeriesPosition(it, ev, sRes);
+            if (pos > 0) {
+                const QString dt = (pos - 1 < sRes.dates.size()) ? sRes.dates[pos - 1] : QString();
+                SourceFinding sf;
+                sf.sourceId = sourceId;
+                sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
+                sf.date = dt;
+                sf.position = pos;
+                sf.series = fallbackSeries;
+                sf.title = sRes.titles[pos - 1];
+                sf.author = sRes.author;
+                sf.url = sRes.url;
+                sf.note = QStringLiteral("#%1 из %2 (%3)").arg(pos).arg(sRes.titles.size()).arg(fallbackSeries);
+                ev.findings.insert(sf.sourceId, std::move(sf));
+                if (!sRes.title.isEmpty() && ev.seriesName.isEmpty()) {
+                    ev.seriesName = sRes.title;
+                }
+            }
+        }
+    };
+
+    if (!discoveredDlsiteSeriesUrls.isEmpty() && !stoppedEarly) {
         if (options.progress) {
             options.progress(total, total + 1,
                              QStringLiteral("Загрузка официального порядка серий DLsite (%1)…")
-                                 .arg(discoveredSeriesUrls.size()));
+                                 .arg(discoveredDlsiteSeriesUrls.size()));
         }
-        std::vector<SeriesListResult> seriesList;
-        const int limitUrls = std::min<int>(4, static_cast<int>(discoveredSeriesUrls.size()));
+        const int limitUrls = std::min<int>(4, static_cast<int>(discoveredDlsiteSeriesUrls.size()));
         for (int i = 0; i < limitUrls; ++i) {
             try {
                 if (options.check) options.check();
-                seriesList.push_back(fetchDlsiteSeries(discoveredSeriesUrls[i], options.check, options.transport));
+                const SeriesListResult sRes =
+                    fetchDlsiteSeries(discoveredDlsiteSeriesUrls[i], options.check, options.transport);
                 markSite(QStringLiteral("DLsite (серии)"));
-            } catch (const OnlineError&) {
+                applyStoreSeries(QStringLiteral("dlsite_series"), sRes);
+            } catch (const OnlineError& exc) {
+                if (isCancelError(exc)) {
+                    stoppedEarly = true;
+                    break;
+                }
                 continue;
             } catch (const diag::CancelledError&) {
                 stoppedEarly = true;
                 break;
             }
         }
-        for (const SeriesListResult& sRes : seriesList) {
-            for (const Item& it : items) {
-                ItemEvidence& ev = evidenceMap[it.uid];
-                const int pos = matchSeriesPosition(it, ev, sRes);
-                if (pos > 0) {
-                    const QString dt = (pos - 1 < sRes.dates.size()) ? sRes.dates[pos - 1] : QString();
-                    SourceFinding sf;
-                    sf.sourceId = QStringLiteral("dlsite_series");
-                    sf.sourceLabel = sourceMetaForId(sf.sourceId).label;
-                    sf.date = dt;
-                    sf.position = pos;
-                    sf.series = sRes.title;
-                    sf.title = sRes.titles[pos - 1];
-                    sf.author = sRes.author;
-                    sf.url = sRes.url;
-                    sf.note = QStringLiteral("#%1 из %2 (%3)").arg(pos).arg(sRes.titles.size()).arg(sRes.title);
-                    ev.findings.insert(sf.sourceId, std::move(sf));
-                    if (!sRes.title.isEmpty() && ev.seriesName.isEmpty()) {
-                        ev.seriesName = sRes.title;
-                    }
+    }
+
+    if (!discoveredBookWalkerSeriesUrls.isEmpty() && !stoppedEarly) {
+        if (options.progress) {
+            options.progress(total, total + 1,
+                             QStringLiteral("Загрузка официального порядка серий BookWalker JP (%1)…")
+                                 .arg(discoveredBookWalkerSeriesUrls.size()));
+        }
+        const int limitUrls = std::min<int>(4, static_cast<int>(discoveredBookWalkerSeriesUrls.size()));
+        for (int i = 0; i < limitUrls; ++i) {
+            try {
+                if (options.check) options.check();
+                const SeriesListResult sRes =
+                    fetchBookWalkerSeries(discoveredBookWalkerSeriesUrls[i], options.check, options.transport);
+                markSite(QStringLiteral("BookWalker JP (серии)"));
+                applyStoreSeries(QStringLiteral("bookwalker_series"), sRes);
+            } catch (const OnlineError& exc) {
+                if (isCancelError(exc)) {
+                    stoppedEarly = true;
+                    break;
                 }
+                continue;
+            } catch (const diag::CancelledError&) {
+                stoppedEarly = true;
+                break;
+            }
+        }
+    }
+
+    if (!discoveredKoboSeriesUrls.isEmpty() && !stoppedEarly) {
+        if (options.progress) {
+            options.progress(total, total + 1,
+                             QStringLiteral("Загрузка официального порядка серий Rakuten Kobo JP (%1)…")
+                                 .arg(discoveredKoboSeriesUrls.size()));
+        }
+        const int limitUrls = std::min<int>(4, static_cast<int>(discoveredKoboSeriesUrls.size()));
+        for (int i = 0; i < limitUrls; ++i) {
+            try {
+                if (options.check) options.check();
+                const SeriesListResult sRes =
+                    fetchKoboSeries(discoveredKoboSeriesUrls[i], options.check, options.transport);
+                markSite(QStringLiteral("Rakuten Kobo JP (серии)"));
+                applyStoreSeries(QStringLiteral("kobo_series"), sRes);
+            } catch (const OnlineError& exc) {
+                if (isCancelError(exc)) {
+                    stoppedEarly = true;
+                    break;
+                }
+                continue;
+            } catch (const diag::CancelledError&) {
+                stoppedEarly = true;
+                break;
             }
         }
     }
@@ -1598,6 +1863,110 @@ OrderReport verifyQueueOrder(const std::vector<Item>& items,
         store->set(QStringLiteral("builder_order_audit"), JsonValue(report.toAiPayload()));
     }
     return report;
+}
+
+// ============================================================================
+// Persistent Chronology State (Ranks, Sources & Checked Dates)
+// ============================================================================
+
+JsonObject ChronologyState::toJson() const {
+    JsonObject ranksObj;
+    for (auto it = ranks.constBegin(); it != ranks.constEnd(); ++it) {
+        if (!it.key().isEmpty() && it.value() > 0) {
+            ranksObj.insert(it.key(), JsonValue(static_cast<qint64>(it.value())));
+        }
+    }
+    JsonObject sourcesObj;
+    for (auto it = sources.constBegin(); it != sources.constEnd(); ++it) {
+        if (!it.key().isEmpty() && !it.value().isEmpty()) {
+            sourcesObj.insert(it.key(), JsonValue(it.value()));
+        }
+    }
+    JsonObject checkedObj;
+    for (auto it = checked.constBegin(); it != checked.constEnd(); ++it) {
+        if (!it.key().isEmpty() && !it.value().isEmpty()) {
+            checkedObj.insert(it.key(), JsonValue(it.value()));
+        }
+    }
+    JsonObject root;
+    root.insert(QStringLiteral("ranks"), JsonValue(std::move(ranksObj)));
+    root.insert(QStringLiteral("sources"), JsonValue(std::move(sourcesObj)));
+    root.insert(QStringLiteral("checked"), JsonValue(std::move(checkedObj)));
+    return root;
+}
+
+ChronologyState ChronologyState::fromJson(const JsonValue& v) {
+    ChronologyState st;
+    if (!v.isObject()) return st;
+    const JsonObject& root = v.asObject();
+    if (const auto* r = root.find(QStringLiteral("ranks")); r != nullptr && r->isObject()) {
+        for (const auto& [k, val] : r->asObject().entries()) {
+            const int rk = static_cast<int>(val.toInt64(0));
+            if (!k.isEmpty() && rk > 0) st.ranks.insert(k, rk);
+        }
+    }
+    if (const auto* s = root.find(QStringLiteral("sources")); s != nullptr && s->isObject()) {
+        for (const auto& [k, val] : s->asObject().entries()) {
+            const QString sv = val.toString().trimmed();
+            if (!k.isEmpty() && !sv.isEmpty()) st.sources.insert(k, sv);
+        }
+    }
+    if (const auto* c = root.find(QStringLiteral("checked")); c != nullptr && c->isObject()) {
+        for (const auto& [k, val] : c->asObject().entries()) {
+            const QString cv = val.toString().trimmed();
+            if (!k.isEmpty() && !cv.isEmpty()) st.checked.insert(k, cv);
+        }
+    }
+    return st;
+}
+
+ChronologyState loadChronologyState(const Store& store) {
+    const auto val = store.get(QStringLiteral("chronology_state"));
+    return val.has_value() ? ChronologyState::fromJson(*val) : ChronologyState{};
+}
+
+void saveChronologyState(Store& store, const ChronologyState& state) {
+    store.set(QStringLiteral("chronology_state"), JsonValue(state.toJson()));
+}
+
+ChronologyState recordOrderReportChronology(Store& store,
+                                            const OrderReport& report,
+                                            const QStringList& explicitOrderedUids,
+                                            const QString& checkedDateIso) {
+    ChronologyState st = loadChronologyState(store);
+    const QString today = checkedDateIso.trimmed().isEmpty()
+                              ? QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))
+                              : checkedDateIso.trimmed();
+    const QStringList& ordered = explicitOrderedUids.isEmpty() ? report.recommendedUids : explicitOrderedUids;
+    int rank = 1;
+    for (const QString& uid : ordered) {
+        if (uid.isEmpty()) continue;
+        st.ranks.insert(uid, rank++);
+        st.checked.insert(uid, today);
+        if (const auto evIt = report.evidence.constFind(uid); evIt != report.evidence.constEnd()) {
+            const auto jp = evIt->bestJpStoreDate();
+            if (!jp.second.isEmpty()) {
+                st.sources.insert(uid, jp.second);
+            } else {
+                const auto off = evIt->bestOfficialDate();
+                if (!off.second.isEmpty()) {
+                    st.sources.insert(uid, off.second);
+                } else {
+                    const auto any = evIt->bestAnyDate();
+                    if (!any.second.isEmpty()) {
+                        st.sources.insert(uid, any.second);
+                    }
+                }
+            }
+        }
+    }
+    for (const Item& it : report.items) {
+        if (!it.uid.isEmpty() && !st.checked.contains(it.uid)) {
+            st.checked.insert(it.uid, today);
+        }
+    }
+    saveChronologyState(store, st);
+    return st;
 }
 
 }  // namespace mma::core

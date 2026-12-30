@@ -9,6 +9,7 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <limits>
 #include <tuple>
 #include <utility>
 
@@ -353,7 +354,8 @@ std::vector<Item> filterAndSort(const std::vector<Item>& items,
                                 const QMap<QString, WorkMeta>* metaMap,
                                 const QSet<QString>* readyUids,
                                 const QMap<QString, QString>* authorDisplayMap,
-                                const QMap<QString, QStringList>* authorAltNamesMap) {
+                                const QMap<QString, QStringList>* authorAltNamesMap,
+                                const QMap<QString, int>* chronologyRanks) {
     const SmartQuery sq = parseSmartQuery(flt.query);
 
     std::optional<int> minPages = flt.minPages;
@@ -661,6 +663,63 @@ std::vector<Item> filterAndSort(const std::vector<Item>& items,
             keys.push_back(Key{-it.totalSize(), natural(it.title), natural(it.path)});
         }
         std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
+    } else if (flt.sortBy == QLatin1String("chronology") || flt.sortBy == QLatin1String("date_asc")) {
+        const bool singleAuthor =
+            (!flt.authorKey.isEmpty() && flt.authorKey != QLatin1String("__all__") &&
+             flt.authorKey != QLatin1String("__none__")) ||
+            (flt.authorKeys.size() == 1);
+        constexpr int kNoRank = std::numeric_limits<int>::max();
+        constexpr qint64 kNoDate = std::numeric_limits<qint64>::max();
+
+        if (singleAuthor) {
+            struct Key {
+                int bucket;  // 0: verified rank, 1: dated only, 2: undated/unchecked
+                int rank;
+                qint64 dateAsc;
+                NaturalKey title;
+                NaturalKey path;
+                bool operator<(const Key& o) const {
+                    return std::tie(bucket, rank, dateAsc, title, path) <
+                           std::tie(o.bucket, o.rank, o.dateAsc, o.title, o.path);
+                }
+            };
+            std::vector<Key> keys;
+            keys.reserve(n);
+            for (const Item& it : out) {
+                const int rk = (chronologyRanks != nullptr) ? chronologyRanks->value(it.uid, 0) : 0;
+                const qint64 dt = dateSortValue(findMeta(it.uid));
+                const int bucket = (rk > 0) ? 0 : ((dt > 0) ? 1 : 2);
+                keys.push_back(Key{bucket, rk > 0 ? rk : kNoRank, dt > 0 ? dt : kNoDate,
+                                   natural(it.title), natural(it.path)});
+            }
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
+        } else {
+            const QString emptySentinel(1, QChar(0xFFFF));
+            struct Key {
+                int bucket;  // 0: dated, 1: ranked without date, 2: undated/unchecked
+                qint64 dateAsc;
+                NaturalKey author;
+                int rank;
+                NaturalKey title;
+                NaturalKey path;
+                bool operator<(const Key& o) const {
+                    return std::tie(bucket, dateAsc, author, rank, title, path) <
+                           std::tie(o.bucket, o.dateAsc, o.author, o.rank, o.title, o.path);
+                }
+            };
+            std::vector<Key> keys;
+            keys.reserve(n);
+            for (const Item& it : out) {
+                const int rk = (chronologyRanks != nullptr) ? chronologyRanks->value(it.uid, 0) : 0;
+                const qint64 dt = dateSortValue(findMeta(it.uid));
+                const int bucket = (dt > 0) ? 0 : ((rk > 0) ? 1 : 2);
+                const QString da = displayAuthor(it);
+                keys.push_back(Key{bucket, dt > 0 ? dt : kNoDate,
+                                   natural(da.isEmpty() ? emptySentinel : da),
+                                   rk > 0 ? rk : kNoRank, natural(it.title), natural(it.path)});
+            }
+            std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return keys[a] < keys[b]; });
+        }
     } else if (flt.sortBy == QLatin1String("date_desc")) {
         struct Key {
             qint64 negDate;

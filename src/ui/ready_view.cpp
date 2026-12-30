@@ -30,10 +30,14 @@ namespace mma::ui {
 
 namespace {
 
-constexpr int kReadyCardW = 200;
-constexpr int kReadyCardH = 304;
-constexpr int kReadyCoverW = 180;
-constexpr int kReadyCoverH = 220;
+constexpr int kReadyCardW = 216;
+constexpr int kReadyCardH = 360;
+constexpr int kReadyOuterMargin = 4;
+constexpr int kReadyInnerPad = 9;
+constexpr int kReadyCoverW = kReadyCardW - 2 * kReadyInnerPad;  // 198
+constexpr int kReadyCoverH = 212;
+constexpr int kReadyTitleTopGap = 8;
+constexpr int kReadyTitleH = 98;  // 6 wrapped lines at 12px DemiBold (~190 chars)
 constexpr int kRolePlanIndex = Qt::UserRole;
 constexpr int kRoleCoverPix = Qt::UserRole + 1;
 constexpr int kRoleReadProgress = Qt::UserRole + 2;
@@ -66,7 +70,7 @@ public:
         : QStyledItemDelegate(parent), plans_(plans) {}
 
     QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
-        return QSize(kReadyCardW + 12, kReadyCardH + 12);
+        return QSize(kReadyCardW + 2 * kReadyOuterMargin, kReadyCardH + 2 * kReadyOuterMargin);
     }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
@@ -84,7 +88,8 @@ public:
         painter->setRenderHint(QPainter::Antialiasing);
         painter->setRenderHint(QPainter::SmoothPixmapTransform);
 
-        const QRect rect = option.rect.adjusted(6, 6, -6, -6);
+        const QRect rect = option.rect.adjusted(
+            kReadyOuterMargin, kReadyOuterMargin, -kReadyOuterMargin, -kReadyOuterMargin);
         const bool selected = bool(option.state & QStyle::State_Selected);
         const bool hover = bool(option.state & QStyle::State_MouseOver);
 
@@ -93,7 +98,7 @@ public:
                              selected ? 1.5 : 1.0));
         painter->drawRoundedRect(rect, 12, 12);
 
-        const QRect covRect(rect.left() + 10, rect.top() + 10, kReadyCoverW, kReadyCoverH);
+        const QRect covRect(rect.left() + kReadyInnerPad, rect.top() + kReadyInnerPad, kReadyCoverW, kReadyCoverH);
         QPainterPath clip;
         clip.addRoundedRect(covRect, 8, 8);
         painter->save();
@@ -136,13 +141,13 @@ public:
         }
 
         QFont tf(QStringLiteral("Segoe UI"));
-        tf.setPixelSize(13);
+        tf.setPixelSize(12);
         tf.setWeight(QFont::DemiBold);
         painter->setFont(tf);
         painter->setPen(QColor(kColorText));
-        const QRect titleRect(rect.left() + 10, covRect.bottom() + 8, kReadyCoverW, 36);
-        painter->drawText(titleRect, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap,
-                          plan.value(QStringLiteral("title")).toString());
+        const QRect titleRect(rect.left() + kReadyInnerPad, covRect.bottom() + kReadyTitleTopGap,
+                              kReadyCoverW, kReadyTitleH);
+        drawWrappedElidedText(painter, titleRect, plan.value(QStringLiteral("title")).toString());
 
         QFont sf(QStringLiteral("Segoe UI"));
         sf.setPixelSize(11);
@@ -157,7 +162,7 @@ public:
                                    ? QStringLiteral("Без автора")
                                    : plan.value(QStringLiteral("author")).toString();
         const QString sub = QStringLiteral("%1 гл.  ·  %2 стр.  ·  %3").arg(chapters).arg(pages).arg(author);
-        const QRect subRect(rect.left() + 10, rect.bottom() - 22, kReadyCoverW, 18);
+        const QRect subRect(rect.left() + kReadyInnerPad, rect.bottom() - 25, kReadyCoverW, 18);
         painter->drawText(subRect, Qt::AlignLeft | Qt::AlignVCenter,
                           painter->fontMetrics().elidedText(sub, Qt::ElideRight, subRect.width()));
 
@@ -355,9 +360,11 @@ void ReadyView::setPlans(const std::vector<core::JsonObject>& plans) {
         if (const auto it = readingStates_.constFind(rUid); it != readingStates_.constEnd()) {
             cell->setData(kRoleReadProgress, it->progressFraction());
         }
-        cell->setToolTip(QStringLiteral("%1\n%2")
-                             .arg(plan.value(QStringLiteral("title")).toString(),
-                                  core::planPublishedPath(plan)));
+        const QString tipText = QStringLiteral("%1\n%2").arg(
+            plan.value(QStringLiteral("title")).toString(), core::planPublishedPath(plan));
+        cell->setToolTip(QStringLiteral("<div>") +
+                         tipText.toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>")) +
+                         QStringLiteral("</div>"));
         grid_->addItem(cell);
     }
 

@@ -372,6 +372,138 @@ private slots:
             QVERIFY(threw);
         }
     }
+
+    void japanese_retail_stores_parsers_and_series_dispatch() {
+        // 1) BookWalker JP extracts release date + seriesUrl and fetchSeriesFromUrl dispatches bookwalker.jp
+        const QByteArray bwSearchHtml =
+            QStringLiteral(
+                "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de101/\">サンプル 1</a></h3>"
+                "<p class=\"t-c-tile-card__info --author\">著：山田</p>"
+                "<a href=\"/series/358146/\">シリーズ一覧</a>"
+                "<p>配信開始日：2024年5月10日</p>")
+                .toUtf8();
+        {
+            ScopedHttpTransport mock([&](const HttpRequest&, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = bwSearchHtml;
+                return r;
+            });
+            const auto hits = searchBookWalkerJp(QStringLiteral("サンプル"));
+            QCOMPARE(hits.size(), std::size_t{1});
+            QCOMPARE(hits[0].date, QStringLiteral("2024-05-10"));
+            QCOMPARE(hits[0].seriesUrl, QStringLiteral("https://bookwalker.jp/series/358146/"));
+        }
+
+        const QByteArray bwSeriesHtml =
+            QStringLiteral(
+                "<h1>サンプルシリーズ</h1>"
+                "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de102/\">サンプル 2</a></h3>"
+                "<p>配信開始日：2024年11月02日</p>"
+                "<h3 class=\"t-o-heading-book-title\"><a href=\"https://bookwalker.jp/de101/\">サンプル 1</a></h3>"
+                "<p>配信開始日：2024年5月10日</p>")
+                .toUtf8();
+        {
+            ScopedHttpTransport mock([&](const HttpRequest&, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = bwSeriesHtml;
+                return r;
+            });
+            const SeriesListResult s = fetchSeriesFromUrl(QStringLiteral("https://bookwalker.jp/series/358146/"));
+            QCOMPARE(s.source, QStringLiteral("BookWalker JP"));
+            QCOMPARE(s.title, QStringLiteral("サンプルシリーズ"));
+            QCOMPARE(s.titles, QStringList({QStringLiteral("サンプル 1"), QStringLiteral("サンプル 2")}));
+            QCOMPARE(s.dates, QStringList({QStringLiteral("2024-05-10"), QStringLiteral("2024-11-02")}));
+        }
+
+        // 2) Rakuten Kobo JP search extracts title, author, date
+        const QByteArray koboHtml =
+            QStringLiteral(
+                "<script type=\"application/ld+json\">"
+                "{\"@type\":\"ItemList\",\"itemListElement\":[{"
+                "\"item\":{\"name\":\"テスト漫画 1\",\"url\":\"/jp/ja/ebook/test-1\","
+                "\"author\":{\"name\":\"黒戸\"},\"datePublished\":\"2024-04-12\"}"
+                "}]}</script>")
+                .toUtf8();
+        {
+            ScopedHttpTransport mock([&](const HttpRequest&, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = koboHtml;
+                return r;
+            });
+            const auto hits = searchKoboJp(QStringLiteral("テスト漫画"));
+            QCOMPARE(hits.size(), std::size_t{1});
+            QCOMPARE(hits[0].source, QStringLiteral("Rakuten Kobo JP"));
+            QCOMPARE(hits[0].author, QStringLiteral("黒戸"));
+            QCOMPARE(hits[0].date, QStringLiteral("2024-04-12"));
+            QCOMPARE(hits[0].url, QStringLiteral("https://www.kobo.com/jp/ja/ebook/test-1"));
+        }
+
+        // 3) Melonbooks search extracts title, circle, release date
+        const QByteArray melonHtml =
+            QStringLiteral(
+                "<div class=\"item\"><a href=\"/detail/detail.php?product_id=123456\">テスト同人誌</a>"
+                "<p class=\"circle\">テストサークル</p><p>発売日：2024/08/12</p></div>")
+                .toUtf8();
+        {
+            ScopedHttpTransport mock([&](const HttpRequest&, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = melonHtml;
+                return r;
+            });
+            const auto hits = searchMelonbooks(QStringLiteral("テスト同人誌"));
+            QCOMPARE(hits.size(), std::size_t{1});
+            QCOMPARE(hits[0].source, QStringLiteral("Melonbooks"));
+            QCOMPARE(hits[0].author, QStringLiteral("テストサークル"));
+            QCOMPARE(hits[0].date, QStringLiteral("2024-08-12"));
+        }
+
+        // 4) DoujinLabo (FANZA mirror) extracts title, circle, release date
+        const QByteArray laboHtml =
+            QStringLiteral(
+                "<div class=\"card\"><a href=\"/work/d_987654\">テスト作品</a>"
+                "<span class=\"circle\">サークルA</span><span>配信開始日 2024-07-03</span></div>")
+                .toUtf8();
+        {
+            ScopedHttpTransport mock([&](const HttpRequest&, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                r.body = laboHtml;
+                return r;
+            });
+            const auto hits = searchDoujinLabo(QStringLiteral("テスト作品"));
+            QCOMPARE(hits.size(), std::size_t{1});
+            QCOMPARE(hits[0].source, QStringLiteral("DoujinLabo"));
+            QCOMPARE(hits[0].author, QStringLiteral("サークルA"));
+            QCOMPARE(hits[0].date, QStringLiteral("2024-07-03"));
+        }
+
+        // 5) DLsite Books (BJ...) commercial manga search
+        {
+            ScopedHttpTransport mock([&](const HttpRequest& req, const OnlineCancelCheck&) {
+                HttpResponse r;
+                r.statusCode = 200;
+                if (req.url.contains(QStringLiteral("/books/fsr/"))) {
+                    r.body = "<div id=\"search_result_list\"><a href=\"/books/work/=/product_id/BJ01234567.html\">BJ01234567</a></div>";
+                } else if (req.url.contains(QStringLiteral("/books/api/=/product.json"))) {
+                    r.body =
+                        "[{\"work_name\":\"Commercial Manga 1\",\"maker_name\":\"Publisher\",\"work_type\":\"MNG\","
+                        "\"regist_date\":\"2024-06-01 00:00:00\",\"series_id\":\"SRI999\",\"series_name\":\"CommSeries\"}]";
+                } else {
+                    r.statusCode = 404;
+                }
+                return r;
+            });
+            const auto hits = searchDlsiteBooks(QStringLiteral("Commercial Manga"));
+            QCOMPARE(hits.size(), std::size_t{1});
+            QCOMPARE(hits[0].rjCode, QStringLiteral("BJ01234567"));
+            QCOMPARE(hits[0].date, QStringLiteral("2024-06-01"));
+            QVERIFY(hits[0].seriesUrl.contains(QStringLiteral("/books/works/series/")));
+        }
+    }
 };
 
 QTEST_MAIN(TestOnlineCatalogsF05)

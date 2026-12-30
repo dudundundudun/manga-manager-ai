@@ -978,6 +978,80 @@ QString stripHtmlTags(const QString& raw) {
     return htmlUnescape(s).simplified();
 }
 
+QString formatParsedDate(int y, int mo, int d) {
+    if (y < 1980 || y > 2099 || mo < 1 || mo > 12) {
+        return {};
+    }
+    if (d >= 1 && d <= 31) {
+        return QStringLiteral("%1-%2-%3")
+            .arg(y, 4, 10, QLatin1Char('0'))
+            .arg(mo, 2, 10, QLatin1Char('0'))
+            .arg(d, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1-%2")
+        .arg(y, 4, 10, QLatin1Char('0'))
+        .arg(mo, 2, 10, QLatin1Char('0'));
+}
+
+QString extractJapaneseDate(const QString& rawText) {
+    if (rawText.isEmpty()) {
+        return {};
+    }
+    const QString text = stripHtmlTags(rawText);
+    // 1) Prefer explicitly labeled release/publication dates on JP store pages
+    static const QRegularExpression reLabeled(
+        QStringLiteral("(?:\\x{914D}\\x{4FE1}\\x{958B}\\x{59CB}\\x{65E5}|"
+                       "\\x{767A}\\x{58F2}\\x{65E5}|"
+                       "\\x{914D}\\x{4FE1}\\x{65E5}|"
+                       "\\x{8CA9}\\x{58F2}\\x{6307}\\x{5B9A}\\x{65E5}|"
+                       "\\x{8CA9}\\x{58F2}\\x{65E5}|"
+                       "\\x{516C}\\x{958B}\\x{65E5}|"
+                       "datePublished|releaseDate)[^0-9]{0,28}"
+                       "(20\\d{2}|199\\d)\\s*[\\x{5E74}/\\-.]\\s*(\\d{1,2})(?:\\s*[\\x{6708}/\\-.]\\s*(\\d{1,2}))?"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = reLabeled.match(text); m.hasMatch()) {
+        const QString formatted = formatParsedDate(m.captured(1).toInt(), m.captured(2).toInt(),
+                                                   m.captured(3).isEmpty() ? 0 : m.captured(3).toInt());
+        if (!formatted.isEmpty()) return formatted;
+    }
+    // 2) Japanese kanji date (YYYY年MM月DD日 or YYYY年MM月)
+    static const QRegularExpression reKanji(
+        QStringLiteral("(20\\d{2}|199\\d)\\s*\\x{5E74}\\s*(\\d{1,2})\\s*\\x{6708}(?:\\s*(\\d{1,2})\\s*\\x{65E5})?"));
+    if (const auto m = reKanji.match(text); m.hasMatch()) {
+        const QString formatted = formatParsedDate(m.captured(1).toInt(), m.captured(2).toInt(),
+                                                   m.captured(3).isEmpty() ? 0 : m.captured(3).toInt());
+        if (!formatted.isEmpty()) return formatted;
+    }
+    // 3) Full numeric ISO/slash date (YYYY-MM-DD or YYYY/MM/DD)
+    static const QRegularExpression reNumeric(
+        QStringLiteral("\\b(20\\d{2}|199\\d)[/-](\\d{1,2})[/-](\\d{1,2})\\b"));
+    if (const auto m = reNumeric.match(text); m.hasMatch()) {
+        const QString formatted = formatParsedDate(m.captured(1).toInt(), m.captured(2).toInt(), m.captured(3).toInt());
+        if (!formatted.isEmpty()) return formatted;
+    }
+    return {};
+}
+
+bool isCancelOnlineError(const OnlineError& exc) {
+    const QString msg = QString::fromUtf8(exc.what()).toLower();
+    return msg.contains(QStringLiteral("остановлен")) || msg.contains(QStringLiteral("отменен"));
+}
+
+QString normalizeAbsUrl(const QString& baseOrigin, const QString& href) {
+    const QString h = htmlUnescape(href).trimmed();
+    if (h.isEmpty()) return {};
+    if (h.startsWith(QStringLiteral("http://")) || h.startsWith(QStringLiteral("https://"))) {
+        return h;
+    }
+    if (h.startsWith(QStringLiteral("//"))) {
+        return QStringLiteral("https:") + h;
+    }
+    if (h.startsWith(QLatin1Char('/'))) {
+        return baseOrigin + h;
+    }
+    return baseOrigin + QLatin1Char('/') + h;
+}
+
 const QSet<QString>& dlsiteNonComicTypes() {
     static const QSet<QString> s = {
         QStringLiteral("SOU"), QStringLiteral("MUS"), QStringLiteral("MOV"),
@@ -1099,15 +1173,35 @@ std::optional<OnlineHit> fetchDlsiteWork(const QString& rjCode,
     return hit;
 }
 
-std::vector<OnlineHit> searchDlsite(const QString& query,
-                                    int limit,
-                                    const OnlineCancelCheck& check,
-                                    const HttpTransport& transport) {
+namespace {
+
+QStringList findDlsiteProductCodes(const QString& text) {
+    static const QRegularExpression reCode(
+        QStringLiteral("\\b[RVB]J\\d{6,8}(?!\\d)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QStringList out;
+    QSet<QString> seen;
+    auto it = reCode.globalMatch(text);
+    while (it.hasNext()) {
+        const QString code = it.next().captured(0).toUpper();
+        if (!seen.contains(code)) {
+            seen.insert(code);
+            out.append(code);
+        }
+    }
+    return out;
+}
+
+std::vector<OnlineHit> searchDlsiteSection(const QString& query,
+                                           const QString& siteSection,
+                                           int limit,
+                                           const OnlineCancelCheck& check,
+                                           const HttpTransport& transport) {
     const QString q = norm(query).simplified();
     if (q.isEmpty()) {
         return {};
     }
-    const QStringList directCodes = findRjCodes(q);
+    const QStringList directCodes = findDlsiteProductCodes(q);
     if (!directCodes.isEmpty()) {
         const auto hit = fetchDlsiteWork(directCodes.first(), /*comicOnly=*/false, check, transport);
         if (hit.has_value()) {
@@ -1117,38 +1211,55 @@ std::vector<OnlineHit> searchDlsite(const QString& query,
     }
 
     const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(q));
-    const QString url = QStringLiteral(
-        "https://www.dlsite.com/maniax/fsr/=/work_type_category[0]/comic/keyword/%1/order/release")
-                            .arg(encoded);
+    static const QRegularExpression reList(
+        QStringLiteral("id=\"search_result_list\"(.*?)(?:<!-- /#search_result_list -->|class=\"page_bottom\"|</section>)"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    const QString sectionUrl = QStringLiteral(
+        "https://www.dlsite.com/%1/fsr/=/work_type_category[0]/comic/keyword/%2/order/release")
+                                   .arg(siteSection, encoded);
     HttpFetchOptions opts;
     opts.check = check;
     opts.transport = transport;
-    const QString page = httpFetch(url, QStringLiteral("DLsite"), opts);
+    const QString page = httpFetch(sectionUrl, QStringLiteral("DLsite"), opts);
     if (page.contains(QStringLiteral("該当する作品はありません")) ||
         page.contains(QStringLiteral("search_result_nothing"))) {
         return {};
     }
-
-    static const QRegularExpression reList(
-        QStringLiteral("id=\"search_result_list\"(.*?)(?:<!-- /#search_result_list -->|class=\"page_bottom\"|</section>)"),
-        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
     const auto mList = reList.match(page);
     const QString scope = mList.hasMatch() ? mList.captured(1) : page;
 
-    QStringList foundCodes = findRjCodes(scope);
-    std::vector<OnlineHit> hits;
+    const QStringList foundCodes = findDlsiteProductCodes(scope);
+    std::vector<OnlineHit> sectionHits;
     for (const QString& code : foundCodes) {
-        if (static_cast<int>(hits.size()) >= limit) break;
+        if (static_cast<int>(sectionHits.size()) >= limit) break;
         callCancelCheck(check);
         try {
             if (auto h = fetchDlsiteWork(code, /*comicOnly=*/true, check, transport); h.has_value()) {
-                hits.push_back(std::move(*h));
+                sectionHits.push_back(std::move(*h));
             }
-        } catch (const OnlineError&) {
+        } catch (const OnlineError& exc) {
+            if (isCancelOnlineError(exc)) throw;
             continue;
         }
     }
-    return hits;
+    return sectionHits;
+}
+
+}  // namespace
+
+std::vector<OnlineHit> searchDlsite(const QString& query,
+                                    int limit,
+                                    const OnlineCancelCheck& check,
+                                    const HttpTransport& transport) {
+    return searchDlsiteSection(query, QStringLiteral("maniax"), limit, check, transport);
+}
+
+std::vector<OnlineHit> searchDlsiteBooks(const QString& query,
+                                         int limit,
+                                         const OnlineCancelCheck& check,
+                                         const HttpTransport& transport) {
+    return searchDlsiteSection(query, QStringLiteral("books"), limit, check, transport);
 }
 
 SeriesListResult fetchDlsiteSeries(const QString& seriesUrlOrId,
@@ -1157,7 +1268,7 @@ SeriesListResult fetchDlsiteSeries(const QString& seriesUrlOrId,
     static const QRegularExpression reSri(QStringLiteral("(SRI\\d+)"), QRegularExpression::CaseInsensitiveOption);
     const auto mSri = reSri.match(seriesUrlOrId);
     if (!mSri.hasMatch()) {
-        const QStringList rjList = findRjCodes(seriesUrlOrId);
+        const QStringList rjList = findDlsiteProductCodes(seriesUrlOrId);
         if (!rjList.isEmpty()) {
             const auto work = fetchDlsiteWork(rjList.first(), false, check, transport);
             if (work.has_value() && !work->seriesUrl.isEmpty()) {
@@ -1168,14 +1279,23 @@ SeriesListResult fetchDlsiteSeries(const QString& seriesUrlOrId,
     }
 
     const QString sri = mSri.captured(1).toUpper();
-    const QString url = QStringLiteral(
-        "https://www.dlsite.com/maniax/fsr/=/work_category[0]/doujin/series_id/%1/order/release").arg(sri);
+    QString site = QStringLiteral("maniax");
+    if (seriesUrlOrId.contains(QStringLiteral("/books/"), Qt::CaseInsensitive)) {
+        site = QStringLiteral("books");
+    } else if (seriesUrlOrId.contains(QStringLiteral("/pro/"), Qt::CaseInsensitive)) {
+        site = QStringLiteral("pro");
+    }
+    const QString url =
+        (site == QLatin1String("books"))
+            ? QStringLiteral("https://www.dlsite.com/books/fsr/=/series_id/%1/order/release").arg(sri)
+            : QStringLiteral("https://www.dlsite.com/%1/fsr/=/work_category[0]/doujin/series_id/%2/order/release")
+                  .arg(site, sri);
     HttpFetchOptions opts;
     opts.check = check;
     opts.transport = transport;
     const QString page = httpFetch(url, QStringLiteral("DLsite"), opts);
 
-    QStringList codes = findRjCodes(page);
+    QStringList codes = findDlsiteProductCodes(page);
     if (codes.size() > 40) codes = codes.mid(0, 40);
     if (codes.isEmpty()) {
         throw OnlineError(QStringLiteral("На странице серии DLsite не найдено работ."));
@@ -1222,7 +1342,7 @@ SeriesListResult fetchKoboSeries(const QString& url,
     opts.transport = transport;
     const QString page = httpFetch(url, QStringLiteral("Rakuten Kobo JP"), opts);
 
-    QMap<int, QString> found;
+    QMap<int, QPair<QString, QString>> found;  // volume/order index -> {title, date}
     // Pattern 1: aria-label="..." followed by volume number (巻 / 第)
     static const QRegularExpression reAria(
         QStringLiteral("aria-label=\"([^\"]{2,200})\".{0,400}?(?:\\x{5DFB}|\\x{7B2C})\\s*(\\d{1,3})"),
@@ -1232,7 +1352,8 @@ SeriesListResult fetchKoboSeries(const QString& url,
         const auto m = itAria.next();
         const int num = m.captured(2).toInt();
         if (!found.contains(num)) {
-            found.insert(num, htmlUnescape(m.captured(1)).trimmed());
+            const QString snippet = page.mid(m.capturedStart(), std::min<qsizetype>(600, page.size() - m.capturedStart()));
+            found.insert(num, {htmlUnescape(m.captured(1)).trimmed(), extractJapaneseDate(snippet)});
         }
     }
 
@@ -1251,16 +1372,21 @@ SeriesListResult fetchKoboSeries(const QString& url,
         for (const JsonValue& entry : listVal->asArray()) {
             ++idx;
             QString name;
+            QString dt;
             if (entry.isObject()) {
                 const JsonObject& eo = entry.asObject();
                 if (const JsonValue* iv = eo.find(QStringLiteral("item")); iv != nullptr && iv->isObject()) {
-                    name = iv->asObject().value(QStringLiteral("name")).toString();
+                    const JsonObject& io = iv->asObject();
+                    name = io.value(QStringLiteral("name")).toString();
+                    dt = extractJapaneseDate(io.value(QStringLiteral("datePublished")).toString());
+                    if (dt.isEmpty()) dt = extractJapaneseDate(io.value(QStringLiteral("releaseDate")).toString());
                 } else {
                     name = eo.value(QStringLiteral("name")).toString();
+                    dt = extractJapaneseDate(eo.value(QStringLiteral("datePublished")).toString());
                 }
             }
             if (!name.trimmed().isEmpty() && !found.contains(idx)) {
-                found.insert(idx, htmlUnescape(name).trimmed());
+                found.insert(idx, {htmlUnescape(name).trimmed(), dt});
             }
         }
     }
@@ -1272,10 +1398,118 @@ SeriesListResult fetchKoboSeries(const QString& url,
     }
 
     QStringList ordered;
+    QStringList dates;
+    bool hasAnyDate = false;
     for (auto it = found.constBegin(); it != found.constEnd(); ++it) {
-        ordered.append(it.value());
+        ordered.append(it.value().first);
+        dates.append(it.value().second);
+        if (!it.value().second.isEmpty()) hasAnyDate = true;
     }
-    return SeriesListResult{QStringLiteral("Rakuten Kobo JP"), {}, {}, url, ordered, {}};
+    if (!hasAnyDate) {
+        dates.clear();
+    }
+    return SeriesListResult{QStringLiteral("Rakuten Kobo JP"), {}, {}, url, ordered, dates};
+}
+
+std::vector<OnlineHit> searchKoboJp(const QString& query,
+                                    int limit,
+                                    const OnlineCancelCheck& check,
+                                    const HttpTransport& transport) {
+    const QString q = norm(query).simplified();
+    if (q.isEmpty()) {
+        return {};
+    }
+    const QString url = QStringLiteral("https://www.kobo.com/jp/ja/search?query=%1").arg(quotePlusUtf8(q));
+    HttpFetchOptions opts;
+    opts.check = check;
+    opts.transport = transport;
+    const QString page = httpFetch(url, QStringLiteral("Rakuten Kobo JP"), opts);
+
+    std::vector<OnlineHit> hits;
+    QSet<QString> seen;
+
+    // Pattern 1: JSON-LD ItemList / Book entries
+    static const QRegularExpression reLd(
+        QStringLiteral("<script[^>]+type=\"application/ld\\+json\"[^>]*>(.*?)</script>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    auto itLd = reLd.globalMatch(page);
+    while (itLd.hasNext() && static_cast<int>(hits.size()) < limit) {
+        const auto m = itLd.next();
+        const auto parsed = parseJson(m.captured(1));
+        if (!parsed.has_value() || !parsed->isObject()) continue;
+        const JsonValue* listVal = parsed->asObject().find(QStringLiteral("itemListElement"));
+        if (listVal == nullptr || !listVal->isArray()) continue;
+        for (const JsonValue& entry : listVal->asArray()) {
+            if (static_cast<int>(hits.size()) >= limit) break;
+            if (!entry.isObject()) continue;
+            const JsonObject& eo = entry.asObject();
+            const JsonObject& obj = (eo.find(QStringLiteral("item")) != nullptr && eo.value(QStringLiteral("item")).isObject())
+                                        ? eo.value(QStringLiteral("item")).asObject()
+                                        : eo;
+            const QString title = htmlUnescape(obj.value(QStringLiteral("name")).toString()).trimmed();
+            const QString itemUrl = normalizeAbsUrl(QStringLiteral("https://www.kobo.com"),
+                                                    obj.value(QStringLiteral("url")).toString());
+            if (title.isEmpty() || (!itemUrl.isEmpty() && seen.contains(itemUrl))) continue;
+            if (!itemUrl.isEmpty()) seen.insert(itemUrl);
+
+            QString author;
+            if (const JsonValue* av = obj.find(QStringLiteral("author")); av != nullptr) {
+                if (av->isObject()) author = htmlUnescape(av->asObject().value(QStringLiteral("name")).toString()).trimmed();
+                else if (av->isString()) author = htmlUnescape(av->toString()).trimmed();
+            }
+            QString dt = extractJapaneseDate(obj.value(QStringLiteral("datePublished")).toString());
+            if (dt.isEmpty()) dt = extractJapaneseDate(obj.value(QStringLiteral("releaseDate")).toString());
+
+            OnlineHit h;
+            h.source = QStringLiteral("Rakuten Kobo JP");
+            h.title = title;
+            h.titleJp = containsJapanese(title) ? title : QString();
+            h.author = author;
+            h.date = dt;
+            h.url = itemUrl;
+            hits.push_back(std::move(h));
+        }
+    }
+
+    // Pattern 2: HTML product cards (ebook links + optional series link & date)
+    if (hits.empty()) {
+        static const QRegularExpression reCard(
+            QStringLiteral("<a[^>]+href=\"((?:https://www\\.kobo\\.com)?/jp/ja/ebook/[^\"]+)\"[^>]*>(.*?)</a>"
+                           "(.{0,900}?)(?=<a[^>]+href=\"(?:https://www\\.kobo\\.com)?/jp/ja/ebook/|\\z)"),
+            QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reSeries(
+            QStringLiteral("href=\"((?:https://www\\.kobo\\.com)?/jp/ja/series/[^\"]+)\""),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression reAuthor(
+            QStringLiteral("class=\"[^\"]*contributor-name[^\"]*\"[^>]*>(.*?)</a>"),
+            QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+        auto it = reCard.globalMatch(page);
+        while (it.hasNext() && static_cast<int>(hits.size()) < limit) {
+            const auto m = it.next();
+            const QString itemUrl = normalizeAbsUrl(QStringLiteral("https://www.kobo.com"), m.captured(1));
+            if (seen.contains(itemUrl)) continue;
+            const QString title = stripHtmlTags(m.captured(2));
+            if (title.size() < 2) continue;
+            seen.insert(itemUrl);
+
+            const QString tail = m.captured(3);
+            OnlineHit h;
+            h.source = QStringLiteral("Rakuten Kobo JP");
+            h.title = title;
+            h.titleJp = containsJapanese(title) ? title : QString();
+            if (const auto ma = reAuthor.match(tail); ma.hasMatch()) {
+                h.author = stripHtmlTags(ma.captured(1));
+            }
+            if (const auto ms = reSeries.match(tail); ms.hasMatch()) {
+                h.seriesUrl = normalizeAbsUrl(QStringLiteral("https://www.kobo.com"), ms.captured(1));
+            }
+            h.date = extractJapaneseDate(tail);
+            h.url = itemUrl;
+            hits.push_back(std::move(h));
+        }
+    }
+    return hits;
 }
 
 std::vector<OnlineHit> searchMangaUpdates(const QString& query,
@@ -1812,13 +2046,16 @@ std::vector<OnlineHit> searchBookWalkerJp(const QString& query,
     static const QRegularExpression reLabel(
         QStringLiteral("--label[^>]*>(.*?)</p>"),
         QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reSeriesHref(
+        QStringLiteral("href=\"((?:https?://bookwalker\\.jp)?/series/\\d+/?)\""),
+        QRegularExpression::CaseInsensitiveOption);
 
     std::vector<OnlineHit> hits;
     QSet<QString> seen;
     auto it = reCard.globalMatch(page);
     while (it.hasNext() && static_cast<int>(hits.size()) < limit) {
         const auto m = it.next();
-        const QString href = m.captured(1);
+        const QString href = normalizeAbsUrl(QStringLiteral("https://bookwalker.jp"), m.captured(1));
         if (seen.contains(href)) continue;
         const QString title = stripHtmlTags(m.captured(2));
         if (title.isEmpty()) continue;
@@ -1836,6 +2073,13 @@ std::vector<OnlineHit> searchBookWalkerJp(const QString& query,
         if (const auto ml = reLabel.match(tail); ml.hasMatch()) {
             series = stripHtmlTags(ml.captured(1));
         }
+        QString seriesUrl;
+        if (href.contains(QStringLiteral("/series/"), Qt::CaseInsensitive)) {
+            seriesUrl = href;
+        } else if (const auto ms = reSeriesHref.match(tail); ms.hasMatch()) {
+            seriesUrl = normalizeAbsUrl(QStringLiteral("https://bookwalker.jp"), ms.captured(1));
+        }
+        const QString releaseDate = extractJapaneseDate(tail);
 
         OnlineHit h;
         h.source = QStringLiteral("BookWalker JP");
@@ -1843,7 +2087,240 @@ std::vector<OnlineHit> searchBookWalkerJp(const QString& query,
         h.titleJp = containsJapanese(title) ? title : QString();
         h.author = author;
         h.series = series;
+        h.seriesUrl = seriesUrl;
+        h.date = releaseDate;
         h.url = href;
+        hits.push_back(std::move(h));
+    }
+    return hits;
+}
+
+SeriesListResult fetchBookWalkerSeries(const QString& seriesOrProductUrl,
+                                       const OnlineCancelCheck& check,
+                                       const HttpTransport& transport) {
+    QString targetUrl = seriesOrProductUrl.trimmed();
+    static const QRegularExpression reSeriesId(
+        QStringLiteral("bookwalker\\.jp/series/(\\d+)"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    HttpFetchOptions opts;
+    opts.check = check;
+    opts.transport = transport;
+
+    if (!reSeriesId.match(targetUrl).hasMatch()) {
+        // Product page -> discover series link on the page
+        const QString prodPage = httpFetch(targetUrl, QStringLiteral("BookWalker JP"), opts);
+        static const QRegularExpression reRelSeries(
+            QStringLiteral("href=\"((?:https?://bookwalker\\.jp)?/series/\\d+/?)\""),
+            QRegularExpression::CaseInsensitiveOption);
+        const auto ms = reRelSeries.match(prodPage);
+        if (!ms.hasMatch()) {
+            throw OnlineError(QStringLiteral("Не удалось найти ссылку на серию BookWalker JP (/series/…)."));
+        }
+        targetUrl = normalizeAbsUrl(QStringLiteral("https://bookwalker.jp"), ms.captured(1));
+    }
+
+    const QString page = httpFetch(targetUrl, QStringLiteral("BookWalker JP"), opts);
+
+    QString seriesTitle;
+    static const QRegularExpression reH1(
+        QStringLiteral("<h1[^>]*>(.*?)</h1>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    if (const auto mh = reH1.match(page); mh.hasMatch()) {
+        seriesTitle = stripHtmlTags(mh.captured(1));
+    }
+
+    struct BwEntry {
+        QString title;
+        QString date;
+        QString author;
+    };
+    std::vector<BwEntry> entries;
+    QSet<QString> seenTitles;
+
+    // Pattern 1: Standard BookWalker card markup (same structure as search/series pages)
+    static const QRegularExpression reCard(
+        QStringLiteral("<(?:h2|h3|p)[^>]*class=\"[^\"]*(?:t-o-heading-book-title|m-book-item__title|a-tile-ttl)[^\"]*\"[^>]*>\\s*"
+                       "<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>\\s*</(?:h2|h3|p)>"
+                       "(.*?)(?=<(?:h2|h3|p)[^>]*class=\"[^\"]*(?:t-o-heading-book-title|m-book-item__title|a-tile-ttl)|\\z)"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reAuthor(
+        QStringLiteral("--author[^>]*>(.*?)</p>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reAuthorLead(
+        QStringLiteral("\\A(?:\\x{8457}|\\x{753B}|\\x{539F}\\x{4F5C}|\\x{4F5C}\\x{753B}|\\x{6587})\\s*[\\x{FF1A}:]\\s*"));
+
+    auto it = reCard.globalMatch(page);
+    while (it.hasNext() && entries.size() < 80) {
+        const auto m = it.next();
+        const QString title = stripHtmlTags(m.captured(2));
+        if (title.isEmpty() || seenTitles.contains(title)) continue;
+        seenTitles.insert(title);
+        const QString tail = m.captured(3);
+        QString author;
+        if (const auto ma = reAuthor.match(tail); ma.hasMatch()) {
+            author = stripHtmlTags(ma.captured(1));
+            author.remove(reAuthorLead);
+            author = author.trimmed();
+        }
+        entries.push_back({title, extractJapaneseDate(tail), author});
+    }
+
+    // Pattern 2: JSON-LD ItemList fallback
+    if (entries.size() < 2) {
+        static const QRegularExpression reLd(
+            QStringLiteral("<script[^>]+type=\"application/ld\\+json\"[^>]*>(.*?)</script>"),
+            QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+        auto itLd = reLd.globalMatch(page);
+        while (itLd.hasNext()) {
+            const auto m = itLd.next();
+            const auto parsed = parseJson(m.captured(1));
+            if (!parsed.has_value() || !parsed->isObject()) continue;
+            const JsonValue* listVal = parsed->asObject().find(QStringLiteral("itemListElement"));
+            if (listVal == nullptr || !listVal->isArray()) continue;
+            for (const JsonValue& row : listVal->asArray()) {
+                if (!row.isObject()) continue;
+                const JsonObject& ro = row.asObject();
+                const JsonObject& obj = (ro.find(QStringLiteral("item")) != nullptr && ro.value(QStringLiteral("item")).isObject())
+                                            ? ro.value(QStringLiteral("item")).asObject()
+                                            : ro;
+                const QString title = htmlUnescape(obj.value(QStringLiteral("name")).toString()).trimmed();
+                if (title.isEmpty() || seenTitles.contains(title)) continue;
+                seenTitles.insert(title);
+                QString dt = extractJapaneseDate(obj.value(QStringLiteral("datePublished")).toString());
+                if (dt.isEmpty()) dt = extractJapaneseDate(obj.value(QStringLiteral("releaseDate")).toString());
+                entries.push_back({title, dt, {}});
+            }
+        }
+    }
+
+    if (entries.size() < 2) {
+        throw OnlineError(QStringLiteral(
+            "На странице серии BookWalker JP не удалось разобрать список томов.\n"
+            "Скопируйте список названий со страницы и вставьте его в текстовое поле ниже."));
+    }
+
+    // If the store page lists volumes newest-first (dated descending), reverse to chronological ascending order
+    QString firstDated;
+    QString lastDated;
+    for (const BwEntry& e : entries) {
+        if (!e.date.isEmpty()) {
+            if (firstDated.isEmpty()) firstDated = e.date;
+            lastDated = e.date;
+        }
+    }
+    if (!firstDated.isEmpty() && !lastDated.isEmpty() && firstDated > lastDated) {
+        std::reverse(entries.begin(), entries.end());
+    }
+
+    QString author;
+    QStringList titles;
+    QStringList dates;
+    bool hasAnyDate = false;
+    for (const BwEntry& e : entries) {
+        if (author.isEmpty() && !e.author.isEmpty()) author = e.author;
+        titles.append(e.title);
+        dates.append(e.date);
+        if (!e.date.isEmpty()) hasAnyDate = true;
+    }
+    if (!hasAnyDate) dates.clear();
+    return SeriesListResult{QStringLiteral("BookWalker JP"), seriesTitle, author, targetUrl, titles, dates};
+}
+
+std::vector<OnlineHit> searchMelonbooks(const QString& query,
+                                        int limit,
+                                        const OnlineCancelCheck& check,
+                                        const HttpTransport& transport) {
+    const QString q = norm(query).simplified();
+    if (q.isEmpty()) {
+        return {};
+    }
+    const QString url = QStringLiteral("https://www.melonbooks.co.jp/search/search.php?name=%1&adult_view=1")
+                            .arg(quotePlusUtf8(q));
+    HttpFetchOptions opts;
+    opts.check = check;
+    opts.transport = transport;
+    const QString page = httpFetch(url, QStringLiteral("Melonbooks"), opts);
+
+    static const QRegularExpression reCard(
+        QStringLiteral("<a[^>]+href=\"((?:https?://www\\.melonbooks\\.co\\.jp)?/detail/detail\\.php\\?product_id=\\d+[^\"]*)\"[^>]*>(.*?)</a>"
+                       "(.{0,900}?)(?=<a[^>]+href=\"(?:https?://www\\.melonbooks\\.co\\.jp)?/detail/detail\\.php\\?product_id=|\\z)"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reCircle(
+        QStringLiteral("(?:class=\"[^\"]*(?:circle|author)[^\"]*\"[^>]*>|\\x{30B5}\\x{30FC}\\x{30AF}\\x{30EB}[^<]{0,12}<[^>]+>)(.*?)</(?:a|p|span|div|td|dd)>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    std::vector<OnlineHit> hits;
+    QSet<QString> seen;
+    auto it = reCard.globalMatch(page);
+    while (it.hasNext() && static_cast<int>(hits.size()) < limit) {
+        const auto m = it.next();
+        const QString itemUrl = normalizeAbsUrl(QStringLiteral("https://www.melonbooks.co.jp"), m.captured(1));
+        if (seen.contains(itemUrl)) continue;
+        const QString title = stripHtmlTags(m.captured(2));
+        if (title.size() < 2) continue;
+        seen.insert(itemUrl);
+
+        const QString tail = m.captured(3);
+        OnlineHit h;
+        h.source = QStringLiteral("Melonbooks");
+        h.title = title;
+        h.titleJp = containsJapanese(title) ? title : QString();
+        if (const auto mc = reCircle.match(tail); mc.hasMatch()) {
+            h.author = stripHtmlTags(mc.captured(1));
+            h.circle = h.author;
+        }
+        h.date = extractJapaneseDate(tail);
+        h.url = itemUrl;
+        hits.push_back(std::move(h));
+    }
+    return hits;
+}
+
+std::vector<OnlineHit> searchDoujinLabo(const QString& query,
+                                        int limit,
+                                        const OnlineCancelCheck& check,
+                                        const HttpTransport& transport) {
+    const QString q = norm(query).simplified();
+    if (q.isEmpty()) {
+        return {};
+    }
+    const QString url = QStringLiteral("https://doujinlabo.jp/search?q=%1").arg(quotePlusUtf8(q));
+    HttpFetchOptions opts;
+    opts.check = check;
+    opts.transport = transport;
+    const QString page = httpFetch(url, QStringLiteral("DoujinLabo"), opts);
+
+    static const QRegularExpression reCard(
+        QStringLiteral("<a[^>]+href=\"((?:https?://doujinlabo\\.jp)?/(?:work|works|item|d_\\d+)[^\"]*)\"[^>]*>(.*?)</a>"
+                       "(.{0,900}?)(?=<a[^>]+href=\"(?:https?://doujinlabo\\.jp)?/(?:work|works|item|d_\\d+)|\\z)"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression reCircle(
+        QStringLiteral("(?:class=\"[^\"]*(?:circle|maker|author)[^\"]*\"[^>]*>|\\x{30B5}\\x{30FC}\\x{30AF}\\x{30EB}[^<]{0,12}<[^>]+>)(.*?)</(?:a|p|span|div|td|dd)>"),
+        QRegularExpression::DotMatchesEverythingOption | QRegularExpression::CaseInsensitiveOption);
+
+    std::vector<OnlineHit> hits;
+    QSet<QString> seen;
+    auto it = reCard.globalMatch(page);
+    while (it.hasNext() && static_cast<int>(hits.size()) < limit) {
+        const auto m = it.next();
+        const QString itemUrl = normalizeAbsUrl(QStringLiteral("https://doujinlabo.jp"), m.captured(1));
+        if (seen.contains(itemUrl)) continue;
+        const QString title = stripHtmlTags(m.captured(2));
+        if (title.size() < 2) continue;
+        seen.insert(itemUrl);
+
+        const QString tail = m.captured(3);
+        OnlineHit h;
+        h.source = QStringLiteral("DoujinLabo");
+        h.title = title;
+        h.titleJp = containsJapanese(title) ? title : QString();
+        if (const auto mc = reCircle.match(tail); mc.hasMatch()) {
+            h.author = stripHtmlTags(mc.captured(1));
+            h.circle = h.author;
+        }
+        h.date = extractJapaneseDate(tail);
+        h.url = itemUrl;
         hits.push_back(std::move(h));
     }
     return hits;
@@ -1861,6 +2338,9 @@ SeriesListResult fetchSeriesFromUrl(const QString& url,
     }
     if (host.contains(QStringLiteral("dlsite.com"))) {
         return fetchDlsiteSeries(clean, check, transport);
+    }
+    if (host.contains(QStringLiteral("bookwalker.jp"))) {
+        return fetchBookWalkerSeries(clean, check, transport);
     }
     if (host.contains(QStringLiteral("kobo.com"))) {
         return fetchKoboSeries(clean, check, transport);
@@ -1881,7 +2361,7 @@ SeriesListResult fetchSeriesFromUrl(const QString& url,
         }
     }
     throw OnlineError(QStringLiteral(
-        "Автозагрузка по ссылке поддерживается для DLsite, Rakuten Kobo JP и Wikipedia.\n"
+        "Автозагрузка по ссылке поддерживается для японских магазинов (DLsite, BookWalker JP, Rakuten Kobo JP) и Wikipedia.\n"
         "С других сайтов просто скопируйте список названий и вставьте в поле ниже."));
 }
 

@@ -102,6 +102,7 @@ public:
     const std::vector<core::Series>& series() const noexcept { return series_; }
     const core::DecisionsMap& decisions() const noexcept { return decisions_; }
     const QMap<QString, core::WorkMeta>& workMeta() const noexcept { return workMeta_; }
+    const core::ChronologyState& chronologyState() const noexcept { return chronologyState_; }
     const QMap<QString, core::ReadingProgress>& readingStates() const noexcept { return readingStates_; }
     QString lastWorkerError() const { return lastWorkerError_; }
 
@@ -273,6 +274,20 @@ public:
     bool applyOrderVerifyOutcome(const OrderDialogOutcome& outcome);
     bool openOrderVerifyDialog(bool autoStart = true);
 
+    /// Direct Library / Author chronology check & gentle background Japanese-store sweep (no Builder needed).
+    bool isChronologyCheckRunning() const noexcept { return chronoWorker_ != nullptr; }
+    void cancelChronologyCheck();
+    bool verifyLibraryChronology(const std::vector<core::Item>& targets,
+                                 const QString& label = {},
+                                 bool switchToChronoSort = true);
+    bool startBackgroundChronologySweep(bool allowInHeadlessTest = false);
+    bool openChronologyCompareDialog(const std::vector<core::Item>& targets,
+                                     const QString& label = {});
+    void setChronologyTransportForTests(core::HttpTransport transport, int delayMs = 0) {
+        chronoTransportHook_ = std::move(transport);
+        chronoDelayMs_ = delayMs;
+    }
+
     /// AI Assistant & Author Identification dialogs (G07).
     std::unique_ptr<AIDialog> createAiDialog(const std::optional<core::OrderReport>& siteReport = std::nullopt,
                                              const QString& autoProvider = {},
@@ -318,6 +333,9 @@ public:
     QFrame* backgroundBar() const noexcept { return bgBar_; }
     QLabel* backgroundStatusLabel() const noexcept { return bgStatusLabel_; }
     QPushButton* backgroundStopButton() const noexcept { return bgStopBtn_; }
+    QFrame* chronologyBar() const noexcept { return chronoBar_; }
+    QLabel* chronologyStatusLabel() const noexcept { return chronoStatusLabel_; }
+    QPushButton* chronologyStopButton() const noexcept { return chronoStopBtn_; }
 
     QPushButton* navButton(int tabIndex) const;
     QPushButton* smartAssistantButton() const noexcept { return smartAssistantBtn_; }
@@ -354,6 +372,10 @@ private:
     void onBackgroundFinished(BackgroundTask* task,
                               const std::function<void(const std::any&)>& onSuccess,
                               const QString& doneLabel);
+    bool effectiveOfflineOnly() const;
+    void scheduleAutoChronologyCheck();
+    void refreshChronologyOnly();
+    void retireChronologyWorker();
 
     QString homeDir_;
     bool preview_ = false;
@@ -369,12 +391,14 @@ private:
     std::vector<core::Series> series_;
     core::DecisionsMap decisions_;
     QMap<QString, core::WorkMeta> workMeta_;
+    core::ChronologyState chronologyState_;
     QMap<QString, core::ReadingProgress> readingStates_;
     OrderCenterSummary orderCenterSummary_;
     QString lastWorkerError_;
 
     BackgroundTask* scanWorker_ = nullptr;
     BackgroundTask* bgWorker_ = nullptr;
+    BackgroundTask* chronoWorker_ = nullptr;
     BackgroundTask* downloadWorker_ = nullptr;
     core::DownloadMonitor downloadState_;
     core::DownloadReport downloadReport_;
@@ -405,10 +429,19 @@ private:
     core::RecycleBackend recycleHook_;
     std::function<bool(const QString&, const QString&)> deleteConfirmHook_;
     core::TextEmbedFn semanticEmbedHook_;
+    core::HttpTransport chronoTransportHook_;
+    int chronoDelayMs_ = -1;
     PhoneDialog::TransportFactory phoneTransportFactory_;
     core::PhoneSession::Clock phoneClock_;
 
     ToastBar* toastBar_ = nullptr;
+
+    QFrame* chronoBar_ = nullptr;
+    QLabel* chronoStatusLabel_ = nullptr;
+    QProgressBar* chronoProgress_ = nullptr;
+    QPushButton* chronoStopBtn_ = nullptr;
+    QTimer* autoChronoTimer_ = nullptr;
+    QTimer* chronoHideTimer_ = nullptr;
 
     QFrame* bgBar_ = nullptr;
     QLabel* bgStatusLabel_ = nullptr;

@@ -3,6 +3,7 @@
 #include "core/authors.hpp"
 #include "core/json_codec.hpp"
 #include "core/models.hpp"
+#include "core/order_verify.hpp"
 #include "core/planner.hpp"
 #include "core/reading_state.hpp"
 #include "core/search.hpp"
@@ -114,6 +115,14 @@ inline constexpr int kCardRoleStackCount = Qt::UserRole + 7;
 inline constexpr int kCardRoleStackLanguages = Qt::UserRole + 8;
 inline constexpr int kCardRoleStackPinned = Qt::UserRole + 9;
 inline constexpr int kCardRoleStackReason = Qt::UserRole + 10;
+inline constexpr int kCardRoleReleaseDate = Qt::UserRole + 11;
+inline constexpr int kCardRoleChronoSource = Qt::UserRole + 12;
+
+/// Compact chapter/volume/marker badge text shown on a library cover card (e.g. "Гл. 1-24", "Том 2").
+QString formatCardChapterBadge(const core::Item& item);
+
+/// Full card display title including chapter/volume info when not already present in the title.
+QString formatCardDisplayTitle(const core::Item& item);
 
 /// Library tab: Authors sidebar (multi-select, drag-merge, dupes & suggestions badges)
 /// + Smart Search & collapsible Filters + Cover Card Grid.
@@ -129,6 +138,14 @@ public:
                  const QMap<QString, QStringList>& authorAltNames = {},
                  const QMap<QString, core::ReadingProgress>& readingStates = {},
                  const core::DecisionsMap& decisions = {});
+
+    /// Persisted chronology ranks / sources / checked timestamps for chronological sorting & status.
+    void setChronologyState(const core::ChronologyState& state);
+    /// Smoothly refresh WorkMeta and ChronologyState without losing selected cards or scroll position.
+    void updateChronologyMetadata(const QMap<QString, core::WorkMeta>& workMeta,
+                                  const core::ChronologyState& state);
+    const core::ChronologyState& chronologyState() const noexcept { return chronologyState_; }
+    void setSortBy(const QString& sortCode);
 
     /// Smart shelves above Authors sidebar (D14): 6 live-updating shelves.
     void setSmartShelfContext(const std::vector<core::Series>& series,
@@ -208,11 +225,16 @@ public:
     QComboBox* langCombo() const noexcept { return langCombo_; }
     QComboBox* formatCombo() const noexcept { return formatCombo_; }
     QLabel* summaryLabel() const noexcept { return summaryLabel_; }
+    QLabel* chronologyStatusLabel() const noexcept { return chronoStatusLabel_; }
+    QPushButton* chronologySortButton() const noexcept { return chronoSortBtn_; }
+    QPushButton* chronologyCompareButton() const noexcept { return chronoCompareBtn_; }
 
 signals:
     void requestEditItem(const core::Item& item);
     void requestOpenReader(const core::Item& item);
     void sendToBuilder(const std::vector<core::Item>& items);
+    void requestVerifyLibraryChronology(const std::vector<core::Item>& items, const QString& label);
+    void requestOpenChronologyCompare(const std::vector<core::Item>& items, const QString& label);
     void requestMergeAuthors(const QStringList& sourceKeys, const QString& preferredTargetKey);
     void requestFindDuplicateAuthors();
     void requestUnmergeAuthor(const QString& authorKey, const QString& displayName);
@@ -240,10 +262,13 @@ private:
     void updateFilterBadge();
     void updateAuthorActionButtons();
 
+    QString currentContextLabel() const;
+
     std::vector<core::Item> allItems_;
     std::vector<core::Item> visibleItems_;
     QSet<QString> readyUids_;
     QMap<QString, core::WorkMeta> workMeta_;
+    core::ChronologyState chronologyState_;
     QMap<QString, core::ReadingProgress> readingStates_;
     core::DecisionsMap decisions_;
     std::vector<core::Series> series_;
@@ -292,6 +317,9 @@ private:
     QSpinBox* minPagesSpin_ = nullptr;
     QSpinBox* maxPagesSpin_ = nullptr;
     QLabel* summaryLabel_ = nullptr;
+    QLabel* chronoStatusLabel_ = nullptr;
+    QPushButton* chronoSortBtn_ = nullptr;
+    QPushButton* chronoCompareBtn_ = nullptr;
     LibraryCardGrid* grid_ = nullptr;
 };
 

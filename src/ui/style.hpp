@@ -3,11 +3,14 @@
 #include "core/models.hpp"
 
 #include <QApplication>
+#include <QFont>
 #include <QFrame>
 #include <QIcon>
 #include <QLabel>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 
@@ -37,6 +40,16 @@ void applyAppTheme(QApplication& app);
 /// Cached cover/page thumbnail loader for folders and ZIP/CBZ archives (bounded LRU cache).
 QPixmap loadCoverPixmap(const core::Item& item, int width = 168, int height = 216, int pageIndex = 0);
 void clearCoverCache();
+
+/// Wrap `text` cleanly into at most `maxLines` lines fitting `maxWidth` pixels
+/// (breaking at word boundaries or anywhere for long unbroken tokens),
+/// eliding only the last line with `…` if text still overflows.
+QStringList wrapElidedLines(const QFont& font, int maxWidth, int maxLines, const QString& text);
+
+/// Draw multi-line wrapped text inside `rect`, fitting as many whole lines as possible
+/// and cleanly eliding only the final line on overflow (never vertically half-clipping glyphs).
+/// Returns the number of lines rendered.
+int drawWrappedElidedText(QPainter* painter, const QRect& rect, const QString& text);
 
 /// Convenience styled widget helpers matching Python `ui/style.py`.
 QLabel* makeLabel(const QString& text = {},

@@ -38,6 +38,7 @@ struct AppConfig {
     bool exportComicInfo = false;
     bool offlineOnly = false;
     bool allowCoverSha1 = true;
+    bool autoCheckChronology = true;  ///< Quietly verify chronology & release dates via JP stores in background
     std::vector<core::SiteEntry> sites;
     QMap<QString, QString> exhentaiCookies;
     QStringList harvesterRoots;  ///< Empty disables the download monitor.
@@ -82,6 +83,7 @@ public:
     void setAiAccessMode(const QString& modeCode);
     void setCloudConsent(bool enabled);
     void setCoverSha1Allowed(bool enabled);
+    void setAutoCheckChronology(bool enabled);
     void setAdvancedAiExpanded(bool expanded);
     void setAdvancedSitesExpanded(bool expanded);
     void addSiteRow(const QString& name = QStringLiteral("Новый сайт"),
@@ -118,6 +120,7 @@ public:
     QComboBox* digitsCombo() const noexcept { return digitsCombo_; }
     QComboBox* archiveCombo() const noexcept { return archiveCombo_; }
     QCheckBox* exportComicInfoCheck() const noexcept { return exportComicInfoCheck_; }
+    QCheckBox* autoChronologyCheck() const noexcept { return autoChronologyCheck_; }
     QTableWidget* sitesTable() const noexcept { return sitesTable_; }
     QPushButton* addSiteButton() const noexcept { return addSiteBtn_; }
     QPushButton* removeSiteButton() const noexcept { return removeSiteBtn_; }
@@ -201,6 +204,7 @@ private:
     QToolButton* advancedSitesToggle_ = nullptr;
     QWidget* advancedSitesContainer_ = nullptr;
     QCheckBox* coverSha1SitesCheck_ = nullptr;
+    QCheckBox* autoChronologyCheck_ = nullptr;
     QLabel* sitesModeHintLabel_ = nullptr;
 
     QComboBox* aiAccessModeCombo_ = nullptr;

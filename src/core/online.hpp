@@ -205,21 +205,33 @@ std::optional<OnlineHit> fetchDlsiteWork(const QString& rjCode,
                                          const OnlineCancelCheck& check = {},
                                          const HttpTransport& transport = {});
 
-/// Search DLsite by RJ code or comic keyword.
+/// Search DLsite Maniax (doujinshi / 18+ comics) by RJ/VJ/BJ code or comic keyword.
 std::vector<OnlineHit> searchDlsite(const QString& query,
                                     int limit = 6,
                                     const OnlineCancelCheck& check = {},
                                     const HttpTransport& transport = {});
+
+/// Search DLsite Books (commercial manga / tankobon, BJ codes) by keyword or code.
+std::vector<OnlineHit> searchDlsiteBooks(const QString& query,
+                                         int limit = 6,
+                                         const OnlineCancelCheck& check = {},
+                                         const HttpTransport& transport = {});
 
 /// Fetch chronological works list for a DLsite SRI series ID or URL (or RJ work page URL).
 SeriesListResult fetchDlsiteSeries(const QString& seriesUrlOrId,
                                    const OnlineCancelCheck& check = {},
                                    const HttpTransport& transport = {});
 
-/// Extract numbered series list from a Rakuten Kobo JP book/series page (aria-label + JSON-LD).
+/// Extract numbered series list (and dates when available) from a Rakuten Kobo JP book/series page.
 SeriesListResult fetchKoboSeries(const QString& url,
                                  const OnlineCancelCheck& check = {},
                                  const HttpTransport& transport = {});
+
+/// Search Rakuten Kobo JP storefront catalog (titles, authors, release dates, series links).
+std::vector<OnlineHit> searchKoboJp(const QString& query,
+                                    int limit = 6,
+                                    const OnlineCancelCheck& check = {},
+                                    const HttpTransport& transport = {});
 
 /// Search MangaUpdates API v1.
 std::vector<OnlineHit> searchMangaUpdates(const QString& query,
@@ -244,13 +256,30 @@ std::vector<OnlineHit> searchAniList(const QString& query,
                                      const OnlineCancelCheck& check = {},
                                      const HttpTransport& transport = {});
 
-/// Search BookWalker JP HTML catalog.
+/// Search BookWalker JP HTML catalog (titles, authors, labels, release dates, series links).
 std::vector<OnlineHit> searchBookWalkerJp(const QString& query,
                                           int limit = 6,
                                           const OnlineCancelCheck& check = {},
                                           const HttpTransport& transport = {});
 
-/// Auto-detect catalog from pasted URL (DLsite, Rakuten Kobo JP, Wikipedia) and extract chronological titles.
+/// Fetch chronological works list & release dates from a BookWalker JP series or product URL.
+SeriesListResult fetchBookWalkerSeries(const QString& seriesOrProductUrl,
+                                       const OnlineCancelCheck& check = {},
+                                       const HttpTransport& transport = {});
+
+/// Search Melonbooks JP catalog (titles, circles/authors, release dates).
+std::vector<OnlineHit> searchMelonbooks(const QString& query,
+                                        int limit = 6,
+                                        const OnlineCancelCheck& check = {},
+                                        const HttpTransport& transport = {});
+
+/// Search DoujinLabo (FANZA catalog mirror accessible without JP VPN: titles, circles, release dates).
+std::vector<OnlineHit> searchDoujinLabo(const QString& query,
+                                        int limit = 6,
+                                        const OnlineCancelCheck& check = {},
+                                        const HttpTransport& transport = {});
+
+/// Auto-detect catalog from pasted URL (DLsite, BookWalker JP, Rakuten Kobo JP, Wikipedia) and extract chronological titles.
 SeriesListResult fetchSeriesFromUrl(const QString& url,
                                     const OnlineCancelCheck& check = {},
                                     const HttpTransport& transport = {});
