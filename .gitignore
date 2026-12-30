@@ -1,9 +1,26 @@
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
+# Build artifacts & autonomous packaging outputs
 build/
 dist/
-Сборники/
-*.db*
+out/
+.vs/
+CMakeUserPresets.json
+
+# Databases, logs, temporary & binary outputs
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.zip
+
+# Python / OS / IDE noise
+__pycache__/
+*.py[cod]
+.venv/
 .pytest_cache/
+.DS_Store
+Thumbs.db

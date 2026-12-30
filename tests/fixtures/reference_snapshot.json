@@ -1,0 +1,413 @@
+{
+  "page_order": {
+    "expected": [
+      "cover.jpg",
+      "front.png",
+      "обложка.png",
+      "表紙.jpg",
+      "01.jpg",
+      "2.jpg",
+      "10.jpg",
+      "backcover.jpg",
+      "credits.png",
+      "あとがき.png"
+    ],
+    "input": [
+      "10.jpg",
+      "credits.png",
+      "2.jpg",
+      "cover.jpg",
+      "обложка.png",
+      "表紙.jpg",
+      "backcover.jpg",
+      "01.jpg",
+      "front.png",
+      "あとがき.png"
+    ]
+  },
+  "parse_cases": [
+    {
+      "artist": "Аки Мори",
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "circle": "",
+      "codes": [],
+      "lang": "RU",
+      "marker": "",
+      "number": "1",
+      "raw": "[Аки Мори] После дождя Глава 1 [RU]",
+      "title": "После дождя",
+      "translator": "",
+      "variants": [
+        "После дождя"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "Аки Мори",
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "circle": "",
+      "codes": [],
+      "lang": "EN",
+      "marker": "",
+      "number": "2",
+      "raw": "[Аки Мори] После дождя Глава 2 [EN] =Moon Press=",
+      "title": "После дождя",
+      "translator": "Moon Press",
+      "variants": [
+        "После дождя"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "聖☆司",
+      "author": "真・聖堂☆本舗 (聖☆司)",
+      "canonical_author_key": "聖☆司",
+      "circle": "真・聖堂☆本舗",
+      "codes": [],
+      "lang": "EN",
+      "marker": "",
+      "number": "",
+      "raw": "[真･聖堂☆本舗 (聖☆司)] 日本語の題名 ｜ English Title [英訳] [無修正] [DL版]",
+      "title": "日本語の題名",
+      "translator": "",
+      "variants": [
+        "日本語の題名",
+        "English Title"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "Mikami Mika",
+      "author": "AquaDrop (Mikami Mika)",
+      "canonical_author_key": "mikami mika",
+      "circle": "AquaDrop",
+      "codes": [
+        "RJ01234567"
+      ],
+      "lang": "EN",
+      "marker": "",
+      "number": "",
+      "raw": "(COMITIA108) [AquaDrop (Mikami Mika)] Oyasumi Sex [English] [RJ01234567]",
+      "title": "Oyasumi Sex",
+      "translator": "",
+      "variants": [
+        "Oyasumi Sex"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "Aya",
+      "author": "TWILIGHT DUSK (Aya)",
+      "canonical_author_key": "aya",
+      "circle": "TWILIGHT DUSK",
+      "codes": [],
+      "lang": "",
+      "marker": "",
+      "number": "",
+      "raw": "[TWILIGHT DUSK (Aya) Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~",
+      "title": "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~",
+      "translator": "",
+      "variants": [
+        "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "Namaribou Nayonayo",
+      "author": "Gomikasu Tarou (Namaribou Nayonayo)",
+      "canonical_author_key": "namaribou nayonayo",
+      "circle": "Gomikasu Tarou",
+      "codes": [],
+      "lang": "",
+      "marker": "",
+      "number": "2",
+      "raw": "[Gomikasu Tarou (Namaribou Nayonayo)] Boku... Fuuzoku Ch. 2",
+      "title": "Boku... Fuuzoku",
+      "translator": "",
+      "variants": [
+        "Boku... Fuuzoku"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "Artist",
+      "author": "Artist",
+      "canonical_author_key": "artist",
+      "circle": "",
+      "codes": [],
+      "lang": "EN",
+      "marker": "",
+      "number": "2",
+      "raw": "[Artist] Sea Ch. 2 [English] [",
+      "title": "Sea",
+      "translator": "",
+      "variants": [
+        "Sea"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "",
+      "author": "",
+      "canonical_author_key": "",
+      "circle": "",
+      "codes": [],
+      "lang": "",
+      "marker": "前編",
+      "number": "",
+      "raw": "海の声 前編",
+      "title": "海の声",
+      "translator": "",
+      "variants": [
+        "海の声"
+      ],
+      "volume": ""
+    },
+    {
+      "artist": "",
+      "author": "",
+      "canonical_author_key": "",
+      "circle": "",
+      "codes": [],
+      "lang": "",
+      "marker": "後編",
+      "number": "",
+      "raw": "海の声後編",
+      "title": "海の声",
+      "translator": "",
+      "variants": [
+        "海の声"
+      ],
+      "volume": ""
+    }
+  ],
+  "python_version": "1.8.0",
+  "reference_hashes": {
+    "C:/Temp/Private Work/01": "0194fb2e790e",
+    "D:/МАНГА/После дождя/Глава 1 [RU]": "0cb4bacfeacc",
+    "日本語フォルダ/表紙.png": "8318d9893860"
+  },
+  "scan_items": [
+    {
+      "author": "TWILIGHT DUSK (Aya)",
+      "canonical_author_key": "aya",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "",
+      "marker": "",
+      "number": "",
+      "pages": [
+        "01.png"
+      ],
+      "rel_path": "[TWILIGHT DUSK (Aya) Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~",
+      "title": "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~",
+      "translator": "",
+      "volume": "",
+      "warnings": []
+    },
+    {
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "conflicts": [],
+      "is_archive": true,
+      "lang": "RU",
+      "marker": "",
+      "number": "3",
+      "pages": [
+        "cover.png",
+        "01.png"
+      ],
+      "rel_path": "[Аки Мори] После дождя Глава 3 [RU].cbz",
+      "title": "После дождя",
+      "translator": "",
+      "volume": "",
+      "warnings": [
+        "Внутри главы есть одинаковые страницы"
+      ]
+    },
+    {
+      "author": "真・聖堂☆本舗 (聖☆司)",
+      "canonical_author_key": "聖☆司",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "JA",
+      "marker": "前編",
+      "number": "",
+      "pages": [
+        "表紙.png",
+        "01.png",
+        "あとがき.png"
+      ],
+      "rel_path": "[真・聖堂☆本舗 (聖☆司)] 日本語の物語 前編 [JP]",
+      "title": "日本語の物語",
+      "translator": "",
+      "volume": "",
+      "warnings": [
+        "Внутри главы есть одинаковые страницы"
+      ]
+    },
+    {
+      "author": "真・聖堂☆本舗 (聖☆司)",
+      "canonical_author_key": "聖☆司",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "JA",
+      "marker": "後編",
+      "number": "",
+      "pages": [
+        "01.png",
+        "02.png"
+      ],
+      "rel_path": "[真・聖堂☆本舗 (聖☆司)] 日本語の物語 後編 [JP]",
+      "title": "日本語の物語",
+      "translator": "",
+      "volume": "",
+      "warnings": [
+        "Внутри главы есть одинаковые страницы"
+      ]
+    },
+    {
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "RU",
+      "marker": "",
+      "number": "1",
+      "pages": [
+        "cover.png",
+        "2.png",
+        "10.png",
+        "credits.png"
+      ],
+      "rel_path": "После дождя/Глава 1 [RU]",
+      "title": "После дождя",
+      "translator": "Команда Сова",
+      "volume": "",
+      "warnings": [
+        "Есть пропуски в номерах страниц",
+        "Внутри главы есть одинаковые страницы"
+      ]
+    },
+    {
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "EN",
+      "marker": "",
+      "number": "2",
+      "pages": [
+        "01.png",
+        "02.png"
+      ],
+      "rel_path": "После дождя/Глава 2 [EN]",
+      "title": "После дождя",
+      "translator": "Moon Press",
+      "volume": "",
+      "warnings": [
+        "Внутри главы есть одинаковые страницы"
+      ]
+    },
+    {
+      "author": "Аки Мори",
+      "canonical_author_key": "аки мори",
+      "conflicts": [],
+      "is_archive": false,
+      "lang": "RU",
+      "marker": "",
+      "number": "2",
+      "pages": [
+        "01.png",
+        "02.png"
+      ],
+      "rel_path": "После дождя/Глава 2 [RU]",
+      "title": "После дождя",
+      "translator": "Команда Сова",
+      "volume": "",
+      "warnings": [
+        "Внутри главы есть одинаковые страницы"
+      ]
+    }
+  ],
+  "schema": "mma-reference-v1",
+  "series": [
+    {
+      "author": "TWILIGHT DUSK (Aya)",
+      "category": "Одиночные",
+      "destinations": {
+        "author_folder": [
+          "TWILIGHT DUSK (Aya)",
+          "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~"
+        ],
+        "bracket_flat": [
+          "",
+          "[TWILIGHT DUSK (Aya)] Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~"
+        ],
+        "title_flat": [
+          "",
+          "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~"
+        ]
+      },
+      "page_count": 1,
+      "slot_count": 1,
+      "slot_labels": [
+        "Основная часть"
+      ],
+      "title": "Kakeochi Shoujo Netorare ~Soushuu Kanketsuhen~"
+    },
+    {
+      "author": "Аки Мори",
+      "category": "Спорные и дубли",
+      "destinations": {
+        "author_folder": [
+          "Аки Мори",
+          "После дождя"
+        ],
+        "bracket_flat": [
+          "",
+          "[Аки Мори] После дождя"
+        ],
+        "title_flat": [
+          "",
+          "После дождя"
+        ]
+      },
+      "page_count": 6,
+      "slot_count": 3,
+      "slot_labels": [
+        "Глава 1",
+        "Глава 2",
+        "Глава 3"
+      ],
+      "title": "После дождя"
+    },
+    {
+      "author": "真・聖堂☆本舗 (聖☆司)",
+      "category": "Новые сборники",
+      "destinations": {
+        "author_folder": [
+          "真・聖堂☆本舗 (聖☆司)",
+          "日本語の物語"
+        ],
+        "bracket_flat": [
+          "",
+          "[真・聖堂☆本舗 (聖☆司)] 日本語の物語"
+        ],
+        "title_flat": [
+          "",
+          "日本語の物語"
+        ]
+      },
+      "page_count": 5,
+      "slot_count": 2,
+      "slot_labels": [
+        "Начало",
+        "Конец"
+      ],
+      "title": "日本語の物語"
+    }
+  ]
+}
